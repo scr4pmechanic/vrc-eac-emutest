@@ -10,27 +10,57 @@
 
 #include "../api/api_handler_registry.h"
 
+namespace {
+	int bad_request(HttpResponse* resp, const char* reason) {
+		PLOGE.printf("Bad request: %s", reason);
+		resp->status_code = 400;
+		return resp->String(nlohmann::json({{"status", "error"}}).dump());
+	}
+}
+
 void http_server::init() {
 	HttpService router;
 	router.POST("/task", [](HttpRequest* req, HttpResponse* resp) {
-		nlohmann::json json = nlohmann::json::parse(req->body);
+		// Every one of these can throw, and a throw here kills the request handler
+		// thread with nothing logged. A malformed body must not take the worker out.
+		nlohmann::json json;
+		try {
+			json = nlohmann::json::parse(req->body);
+		} catch (const std::exception& e) {
+			return bad_request(resp, e.what());
+		}
+
+		if (!json.is_object() || !json.contains("id")) {
+			return bad_request(resp, "missing id");
+		}
+
 		auto request = session_factory::create_request(json["id"]);
 		if (request == nullptr) {
-			PLOGF.printf("Invalid request id: %s", json["id"].get<std::string>().c_str());
-			return resp->String(nlohmann::json({{"status", "error"}}).dump());
+			return bad_request(resp, "invalid request id");
 		}
-		request->deserialize(json);
+
+		try {
+			request->deserialize(json);
+		} catch (const std::exception& e) {
+			return bad_request(resp, e.what());
+		}
 
 		auto handler = api_handler_registry::get_handler_by_id(request->get_id());
 		if (handler == nullptr) {
+			return bad_request(resp, "no handler for id");
+		}
+
+		try {
+			auto response = handler(request);
+
+			nlohmann::json output_json;
+			response->serialize(output_json);
+			return resp->String(output_json.dump());
+		} catch (const std::exception& e) {
+			PLOGE.printf("Handler threw: %s", e.what());
+			resp->status_code = 500;
 			return resp->String(nlohmann::json({{"status", "error"}}).dump());
 		}
-		auto response = handler(request);
-
-		nlohmann::json output_json;
-		response->serialize(output_json);
-
-		return resp->String(output_json.dump());
 	});
 
 	hv::HttpServer server(&router);

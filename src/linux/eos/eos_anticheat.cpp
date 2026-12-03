@@ -67,9 +67,10 @@ EOS_EResult eos_anticheat::end_session(EOS_HAntiCheatClient handle, EOS_AntiChea
 	anticheat_notification::clear_message_to_server_bound();
 
 	const auto result = eos_anticheat_client_end_session(handle, &options);
-	if (result == EOS_Success) {
-		session_active = false;
-	}
+
+	// Cleared unconditionally: the intent of EndSession is "no session", and leaving
+	// the flag set on NotConfigured made the pre-begin guard fire on every world switch.
+	session_active = false;
 
 	return result;
 }

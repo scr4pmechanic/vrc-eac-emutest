@@ -5,16 +5,16 @@
 
 class login_request : public request {
 public:
-	int32_t api_version;
-	bool has_credentials;
+	int32_t api_version = 0;
+	bool has_credentials = false;
 	struct {
-		int32_t ApiVersion;
+		int32_t ApiVersion = 0;
 		nullable_string Token;
-		int Type;
+		int Type = 0;
 	} credentials;
-	bool has_login_info;
+	bool has_login_info = false;
 	struct {
-		int32_t ApiVersion;
+		int32_t ApiVersion = 0;
 		nullable_string DisplayName;
 		nullable_string NsaIdToken;
 	} user_login_info;

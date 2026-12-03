@@ -14,6 +14,7 @@
 #include "eos/eos_anticheat.h"
 #include "eos/eos_platform.h"
 #include "handlers/handler_registry.h"
+#include "handlers/notification/notify_message_to_server_handler.h"
 #include "servers/http_server.h"
 #include "servers/websocket_server.h"
 
@@ -21,8 +22,10 @@ int bootstrapper::Dummy_WinMain() {
 	handler_registry::init();
 	api_handler_registry::init();
 
-	websocket_server::launch(tcp_port);
+	// HTTP first: launch() blocks in wait_for_connection(), so starting it afterwards
+	// left the login endpoint down until the first websocket client showed up.
 	http_server::run(http_port);
+	websocket_server::launch(tcp_port);
 
 	bool was_connected = false;
 	auto last_status = std::chrono::steady_clock::now();
@@ -31,28 +34,19 @@ int bootstrapper::Dummy_WinMain() {
 		const bool connected = websocket_server::has_connection();
 
 		if (was_connected && !connected) {
-			// Falling edge only. The transport is gone, so the session is dead and has
-			// to be ended once here rather than on every iteration.
+			// Falling edge only. The game's EAC client keeps its session across a
+			// transport drop, so the session must NOT be ended here: ending the SDK half
+			// leaves the two halves on different session keys, the challenge chain dies a
+			// few seconds later, and EAC reports an integrity timeout. Unbind so nothing
+			// late targets the dead transport, and let begin_session_handler keep the
+			// session when the client replays its BeginSession on reconnect.
 			if (!eos_platform::is_platform_created()) {
 				// The first connection of a launch often drops before Create has been
-				// dispatched. There is no session yet, so this is not a failure.
-				PLOGW.printf("Client dropped before the platform was created, nothing to end");
+				// dispatched. There is nothing bound yet, so this is not a failure.
+				PLOGW.printf("Client dropped before the platform was created, nothing to unbind");
 			} else {
-				auto anticheat_interface = eos_platform::get_anticheat_client_interface();
-
-				if (anticheat_interface == NULL) {
-					PLOGW.printf("Could not retrieve anticheat client interface");
-				} else {
-					EOS_AntiCheatClient_EndSessionOptions options{};
-					options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-					auto result = eos_anticheat::end_session(anticheat_interface, options);
-
-					if (result == EOS_Success) {
-						PLOGI.printf("Abnormal client shutdown detected, AntiCheat session automatically ended");
-					} else if (result != EOS_NotConfigured) {
-						PLOGE.printf("Abnormal client shutdown detected, but failed to automatically end AntiCheat session (result=%d)", result);
-					}
-				}
+				anticheat_notification::clear_message_to_server_bound();
+				PLOGI.printf("Abnormal client shutdown detected, AntiCheat session kept alive");
 			}
 		}
 
@@ -66,6 +60,10 @@ int bootstrapper::Dummy_WinMain() {
 		const auto now = std::chrono::steady_clock::now();
 		if (now - last_status >= std::chrono::seconds(30)) {
 			last_status = now;
+			PLOGD.printf("Status: connected=%d platform=%d session=%d",
+				connected ? 1 : 0,
+				eos_platform::is_platform_created() ? 1 : 0,
+				eos_anticheat::is_session_active() ? 1 : 0);
 		}
 
 		Sleep(1000 / 30);  // emulate 30 fps
@@ -87,8 +85,17 @@ void bootstrapper::hook_winmain() {
 	MH_Initialize();
 
 	HMODULE unityPlayerHandle = GetModuleHandleA("UnityPlayer.dll");
+	if (unityPlayerHandle == nullptr) {
+		PLOGF.printf("Could not find UnityPlayer.dll");
+		return;
+	}
+
 	void* unityMain = GetProcAddress(unityPlayerHandle, "UnityMain");
-	PLOGD.printf("UnityPlayer.dll WinMain=%llx", unityMain);
+	if (unityMain == nullptr) {
+		PLOGF.printf("Could not resolve UnityMain");
+		return;
+	}
+	PLOGD.printf("UnityPlayer.dll WinMain=%llx", reinterpret_cast<unsigned long long>(unityMain));
 
 	void* originalFunc;
 	if (MH_CreateHook(unityMain, &Dummy_WinMain, &originalFunc) != MH_OK || MH_EnableHook(unityMain) != MH_OK) {

@@ -1,3 +1,8 @@
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <windows.h>
+#include <intrin.h>
+
 #include <future>
 #include <mutex>
 
@@ -17,9 +22,26 @@ namespace {
 	nullable_string last_product_version;
 }
 
+// Every unimplemented export lands here. Naming the caller is the only way to know
+// which one the game actually wanted, since the export itself is anonymous.
 EOS_DECLARE_FUNC(void)
 dummy_func() {
-	PLOGF.printf("This should never happened");
+	const auto return_address = reinterpret_cast<uintptr_t>(_ReturnAddress());
+
+	HMODULE module = nullptr;
+	GetModuleHandleExA(
+		GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		reinterpret_cast<LPCSTR>(return_address),
+		&module);
+
+	char module_path[MAX_PATH]{};
+	if (module != nullptr) {
+		GetModuleFileNameA(module, module_path, MAX_PATH);
+	}
+
+	PLOGW.printf("Unimplemented export called from %s+0x%llx",
+		module_path,
+		static_cast<unsigned long long>(return_address - reinterpret_cast<uintptr_t>(module)));
 }
 
 void replay_eos_initialize_if_needed() {

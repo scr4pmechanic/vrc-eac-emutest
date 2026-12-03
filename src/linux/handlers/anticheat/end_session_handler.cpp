@@ -20,6 +20,10 @@ void end_session_handler::handle(std::shared_ptr<packet> packet) {
 	auto result = eos_anticheat::end_session(anticheat_interface, options);
 	if (result == EOS_Success) {
 		PLOGI.printf("AntiCheat session successfully ended");
+	} else if (result == EOS_NotConfigured) {
+		// Nothing was running. Shutdown, world switch and an abnormal exit all land
+		// here after the session already ended, and it is not an error.
+		PLOGD.printf("EndSession skipped, no session is active");
 	} else {
 		PLOGE.printf("Failed to end AntiCheat session (result=%d)", result);
 	}

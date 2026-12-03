@@ -26,8 +26,17 @@ void login_callback(const EOS_Connect_OnLoginCallback completion_delegate, void*
 	info.ClientData = client_data;
 	info.LocalUserId = response->local_user_id;
 	info.ContinuanceToken = response->continuance_token;
+
+	if (info.ResultCode == EOS_Success) {
+		PLOGD.printf("Login callback: success, user_id=%llu", static_cast<unsigned long long>(info.LocalUserId));
+	} else {
+		PLOGD.printf("Login callback: failed with %d, user_id=%llu, continuance=%llu",
+			info.ResultCode,
+			static_cast<unsigned long long>(info.LocalUserId),
+			static_cast<unsigned long long>(info.ContinuanceToken));
+	}
+
 	completion_delegate(&info);
-	PLOGD.printf("Logged in successfully: user_id=%d", info.LocalUserId);
 
 	if (info.ResultCode != EOS_Success) {
 		return;
@@ -44,7 +53,7 @@ void login_callback(const EOS_Connect_OnLoginCallback completion_delegate, void*
 	notify_login_status_changed(previous, 2 /* EOS_LS_LoggedIn */, info.LocalUserId);
 }
 
-EOS_DECLARE_FUNC(void)
+EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_Connect_Login(EOS_HConnect handle, const EOS_Connect_LoginOptions* options, void* client_data, const EOS_Connect_OnLoginCallback completion_delegate) {
 	auto request = std::make_shared<login_request>();
 	request->api_version = options->ApiVersion;
@@ -66,6 +75,10 @@ DummyEOS_Connect_Login(EOS_HConnect handle, const EOS_Connect_LoginOptions* opti
 	PLOGI.printf("Requesting login to proxy");
 	auto response = emulator_client::get_instance()->send_request<login_response>(request);
 	std::thread(login_callback, completion_delegate, client_data, response).detach();
+
+	// EOS_Success means "accepted, the outcome arrives through the callback". This
+	// used to be void, so the game read whatever was left in the return register.
+	return EOS_Success;
 }
 
 EOS_DECLARE_FUNC(EOS_ELoginStatus)

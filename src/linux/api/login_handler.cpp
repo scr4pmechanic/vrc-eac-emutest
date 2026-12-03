@@ -35,7 +35,9 @@ void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) 
 	if (data->ResultCode == EOS_Success) {
 		PLOGI.printf("Login successful: %llu", static_cast<unsigned long long>(data->LocalUserId));
 	} else {
-		PLOGE.printf("Login failed: %d", data->ResultCode);
+		PLOGE.printf("Login failed: %d (continuance=%llu)",
+			data->ResultCode,
+			static_cast<unsigned long long>(data->ContinuanceToken));
 	}
 
 	auto response = std::make_shared<login_response>();
@@ -50,11 +52,12 @@ void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) 
 std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request) {
 	auto request_login = std::static_pointer_cast<login_request>(request);
 
-	// Keyed on type and token, so an account switch or a fresh token always
-	// re-authenticates and only a true retry is coalesced.
+	// Keyed on the token alone: the credential type is constant for a given client,
+	// and including it only adds a way for the key to drift between two identical
+	// retries.
 	std::string cache_key;
 	if (request_login->has_credentials) {
-		cache_key = std::format("{}|{}", request_login->credentials.Type, request_login->credentials.Token.c_str());
+		cache_key = request_login->credentials.Token.c_str();
 	}
 
 	std::lock_guard login_lock(login_mutex);
@@ -72,6 +75,13 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		replay.ClientData = &replay_lock;
 		request_login_callback(&replay);
 		return replay_lock.wait();
+	}
+
+	if (!cache_key.empty() && last_result_valid) {
+		// With the token as the whole key this should never print. If it does, the two
+		// retries are not carrying identical bytes and the lengths will show where.
+		PLOGD.printf("Login cache miss: key='%s' (%zu) cached='%s' (%zu)",
+			cache_key.c_str(), cache_key.size(), last_token.c_str(), last_token.size());
 	}
 
 	std::string logText = "Processing Login:\n";
@@ -140,20 +150,30 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 
 	const auto login_result = eos_connect::login(connect_interface, options, &lock, &request_login_callback);
 	if (login_result != EOS_Success) {
-		// EOS does not invoke the callback on a rejected call, so waiting on the
-		// vlock here would park this HTTP worker for good.
-		PLOGE.printf("eos_connect::login returned %d, no callback will fire", login_result);
+		// Not fatal. The call is async: the return code says whether it was accepted,
+		// not what the outcome is. A first login on a device with no PUID returns
+		// EOS_InvalidUser (3) here and then fires the callback ~270 ms later with
+		// EOS_Success and a real PUID. Returning the sync code throws that away and
+		// hands the game (3, PUID 0) instead.
+		PLOGW.printf("eos_connect::login returned %d, waiting for the callback anyway", login_result);
+	}
+
+	// Bounded so a lost callback still cannot park this HTTP worker for good.
+	if (!lock.wait_for(std::chrono::seconds(15))) {
+		PLOGE.printf("Login callback never arrived (sync result %d)", login_result);
 		auto response = std::make_shared<login_response>();
-		response->result_code = login_result;
+		response->result_code = login_result != EOS_Success ? login_result : -1;
 		response->local_user_id = 0;
 		response->continuance_token = 0;
 		return response;
 	}
 
-	auto response = lock.wait();
+	auto response = lock.get();
 
-	// Only a success is worth replaying; a failed token has to be retried for real.
-	if (response && response->result_code == EOS_Success && !cache_key.empty()) {
+	// Cache anything the game can act on: a success, or an InvalidUser carrying a
+	// continuance token. A transient error is not cached, so a real retry re-auths.
+	if (response && !cache_key.empty() &&
+		(response->result_code == EOS_Success || response->continuance_token != 0)) {
 		last_token = cache_key;
 		last_result = response;
 		last_result_valid = true;

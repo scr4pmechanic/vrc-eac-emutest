@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "../eos/eos_anticheat.h"
 #include "../handlers/handler_registry.h"
 #include "hv/WebSocketChannel.h"
 
@@ -24,6 +25,7 @@ std::mutex channels_mutex, send_mutex, receive_mutex;
 std::condition_variable connection_cv;
 std::mutex connection_mutex;
 std::atomic<bool> has_active_connection = false;
+std::atomic<uint32_t> connection_generation_counter = 0;
 std::vector<std::shared_ptr<packet> > send_queued_packets, receive_queued_packets;
 
 namespace {
@@ -37,8 +39,14 @@ namespace {
 	// pathological stall.
 	constexpr size_t MAX_DEFERRED_ANTICHEAT = 64;
 
+	// A live session that goes this quiet is already on its way to a timeout, and
+	// the direction it went quiet in says which half is at fault.
+	constexpr auto ANTICHEAT_QUIET_WARN = std::chrono::seconds(5);
+
 	std::chrono::steady_clock::time_point last_anticheat_send;
+	std::chrono::steady_clock::time_point last_anticheat_activity;
 	bool has_sent_anticheat = false;
+	bool anticheat_quiet = false;
 
 	bool is_anticheat(const std::shared_ptr<packet>& packet) {
 		return std::dynamic_pointer_cast<notify_message_to_server_packet>(packet) != nullptr;
@@ -46,11 +54,44 @@ namespace {
 
 	void reset_pacing_state() {
 		has_sent_anticheat = false;
+		last_anticheat_activity = std::chrono::steady_clock::now();
+		anticheat_quiet = false;
+	}
+
+	void note_anticheat_activity() {
+		last_anticheat_activity = std::chrono::steady_clock::now();
+	}
+
+	void watch_anticheat_liveness() {
+		if (!has_active_connection.load() || !eos_anticheat::is_session_active()) {
+			anticheat_quiet = false;
+			return;
+		}
+
+		const auto now = std::chrono::steady_clock::now();
+		const auto quiet_for = now - last_anticheat_activity;
+
+		if (quiet_for > ANTICHEAT_QUIET_WARN) {
+			if (!anticheat_quiet) {
+				anticheat_quiet = true;
+				PLOGW.printf("No AntiCheat traffic for %lld ms while a session is live",
+					static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(quiet_for).count()));
+			}
+		} else if (anticheat_quiet) {
+			anticheat_quiet = false;
+			PLOGI.printf("AntiCheat traffic resumed");
+		}
 	}
 }
 
 void websocket_server::run_server(int port) {
 	hv::WebSocketService service;
+
+	// The EAC stream is bursty and goes quiet between challenges, and the client
+	// talks to us over a tunnel. Without pings the idle close kills a healthy
+	// connection mid-session; each of those restarts the EAC challenge for nothing.
+	service.ping_interval = 15000;
+
 	service.onopen = [&](const WebSocketChannelPtr& channel, const HttpRequestPtr& req) {
 		PLOGD.printf("A connection established");
 		{
@@ -58,10 +99,14 @@ void websocket_server::run_server(int port) {
 			channels.push_back(channel);
 		}
 
+		connection_generation_counter.fetch_add(1);
 		has_active_connection = true;
 		connection_cv.notify_all();
 	};
 	service.onclose = [&](const WebSocketChannelPtr& channel) {
+		// status is atomic, so it cannot be handed to the variadic logger directly.
+		PLOGW.printf("Connection closed (status=%d)", static_cast<int>(channel->status.load()));
+
 		std::lock_guard channels_lock(channels_mutex);
 		channels.erase(std::remove_if(channels.begin(), channels.end(), [&](const WebSocketChannelPtr& current) {
 			return current == channel;
@@ -83,15 +128,25 @@ void websocket_server::run_server(int port) {
 		PLOGW.printf("Connection closed. Waiting for the next client...");
 	};
 	service.onmessage = [](const WebSocketChannelPtr& channel, const std::string& msg) {
-		std::lock_guard lock(receive_mutex);
-		read_stream stream(msg.data(), msg.size());
-		auto packet = packet_codec::decode(stream);
-		if (packet) {
-			receive_queued_packets.push_back(packet);
-		} else {
-			PLOGF.printf("Invalid packet retrieved");
+		// An exception escaping here unwinds through hv's event loop. Decode in a
+		// guard so a single malformed frame cannot take the connection with it.
+		std::shared_ptr<packet> packet;
+		try {
+			read_stream stream(msg.data(), msg.size());
+			packet = packet_codec::decode(stream);
+			stream.close();
+		} catch (const std::exception& e) {
+			PLOGE.printf("Packet decode threw: %s", e.what());
+			return;
 		}
-		stream.close();
+
+		if (!packet) {
+			PLOGF.printf("Invalid packet retrieved");
+			return;
+		}
+
+		std::lock_guard lock(receive_mutex);
+		receive_queued_packets.push_back(packet);
 	};
 
 	server = std::make_shared<hv::WebSocketServer>(&service);
@@ -120,6 +175,10 @@ bool websocket_server::has_connection() {
 	return has_active_connection.load();
 }
 
+uint32_t websocket_server::connection_generation() {
+	return connection_generation_counter.load();
+}
+
 void websocket_server::wait_for_connection() {
 	if (has_connection()) {
 		return;
@@ -134,6 +193,7 @@ void websocket_server::wait_for_connection() {
 void websocket_server::tick() {
 	performReceive();
 	performSend();
+	watch_anticheat_liveness();
 }
 
 void websocket_server::performSend() {
@@ -147,6 +207,8 @@ void websocket_server::performSend() {
 
 	const auto now = std::chrono::steady_clock::now();
 	std::vector<std::shared_ptr<packet> > deferred_packets;
+	std::vector<std::shared_ptr<packet> > requeued_packets;
+	bool transport_down = false;
 
 	// Count first. EAC does not emit at 4 Hz: its handshake lands as one burst, and
 	// a burst has to go out whole or the peer sees a hole in the sequence and the
@@ -161,22 +223,42 @@ void websocket_server::performSend() {
 	const bool flush_burst = pending_anticheat > 1;
 
 	for (auto& packet : send_queued_packets) {
-		if (is_anticheat(packet)) {
-			if (!flush_burst && has_sent_anticheat && now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
-				deferred_packets.push_back(packet);
-				continue;
-			}
-
-			last_anticheat_send = now;
-			has_sent_anticheat = true;
+		// Nothing behind a failed send can go out either, so park the rest untouched
+		// instead of burning them against a dead channel.
+		if (transport_down) {
+			requeued_packets.push_back(packet);
+			continue;
 		}
 
+		const bool anticheat = is_anticheat(packet);
+		if (anticheat && !flush_burst && has_sent_anticheat && now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
+			deferred_packets.push_back(packet);
+			continue;
+		}
+
+		int delivered = 0;
 		write_stream stream = packet_codec::encode(packet);
 		auto buf = stream.as_buffer();
 		for (auto channel : channels_snapshot) {
-			channel->send(static_cast<char*>(buf.data), buf.size, WS_OPCODE_BINARY);
+			if (channel->send(static_cast<char*>(buf.data), static_cast<int>(buf.size), WS_OPCODE_BINARY) > 0) {
+				++delivered;
+			}
 		}
 		buf.free();
+
+		if (delivered == 0 && !channels_snapshot.empty()) {
+			// The channel died between the snapshot and this send. Losing an anticheat
+			// message here is a hole in the challenge sequence, so put it back.
+			transport_down = true;
+			requeued_packets.push_back(packet);
+			continue;
+		}
+
+		if (anticheat) {
+			last_anticheat_send = now;
+			has_sent_anticheat = true;
+			note_anticheat_activity();
+		}
 	}
 
 	if (deferred_packets.size() > MAX_DEFERRED_ANTICHEAT) {
@@ -187,13 +269,12 @@ void websocket_server::performSend() {
 			deferred_packets.begin() + dropped);
 	}
 
-	// Held packets keep their order and go out on the tick that opens the next window.
-	// send_packet() cannot mutate the queue while send_mutex is held, so clearing here
-	// and swapping the deferred list in is safe.
+	// Held and unsent packets keep their order and go out on the tick that opens the
+	// next window. send_packet() cannot mutate the queue while send_mutex is held, so
+	// clearing here and refilling is safe.
 	send_queued_packets.clear();
-	if (!deferred_packets.empty()) {
-		send_queued_packets.swap(deferred_packets);
-	}
+	send_queued_packets.insert(send_queued_packets.end(), requeued_packets.begin(), requeued_packets.end());
+	send_queued_packets.insert(send_queued_packets.end(), deferred_packets.begin(), deferred_packets.end());
 }
 
 void websocket_server::performReceive() {
@@ -206,8 +287,24 @@ void websocket_server::performReceive() {
 	}
 
 	for (const auto& packet : pending_packets) {
-		if (const auto handler = handler_registry::get_handler_by_id(packet->get_id())) {
+		if (is_anticheat(packet)) {
+			note_anticheat_activity();
+		}
+
+		const auto handler = handler_registry::get_handler_by_id(packet->get_id());
+		if (!handler) {
+			continue;
+		}
+
+		// This runs on the bootstrapper tick thread, which also drives EOS_Platform_Tick.
+		// An exception escaping here unwinds out of tick() and stops the whole loop,
+		// which stops every outbound send and ends in an anticheat timeout.
+		try {
 			handler(packet);
+		} catch (const std::exception& e) {
+			PLOGE.printf("Handler for packet id=%d threw: %s", packet->get_id(), e.what());
+		} catch (...) {
+			PLOGE.printf("Handler for packet id=%d threw an unknown exception", packet->get_id());
 		}
 	}
 }

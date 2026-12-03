@@ -1,5 +1,7 @@
 #include "login_status_handler.h"
 
+#include <chrono>
+
 #include "common/api/requests/login_status_request.h"
 #include "common/api/response/login_status_response.h"
 
@@ -11,9 +13,11 @@ std::shared_ptr<response> login_status_handler::handle(std::shared_ptr<request> 
 	auto login_status = std::static_pointer_cast<login_status_request>(request);
 	EOS_HConnect connect_interface = eos_platform::get_connect_interface();
 	if (connect_interface == 0) {
-		PLOGW.printf("Connect interface unavailable during login status query. Waiting for websocket reconnection and platform creation...");
-		websocket_server::wait_for_connection();
-		eos_platform::wait_for_platform_created();
+		// wait_for_connection() has no bound of its own, and this runs on an HTTP
+		// worker: an unbounded wait here costs a worker permanently on every poll
+		// while the client is away.
+		PLOGW.printf("Connect interface unavailable during login status query, waiting up to 10s for platform creation");
+		eos_platform::wait_for_platform_created(std::chrono::seconds(10));
 		connect_interface = eos_platform::get_connect_interface();
 	}
 
