@@ -7,6 +7,13 @@
 #include "../../eos/eos_logger.h"
 
 void initialize_eos_handler::handle(std::shared_ptr<packet> packet) {
+	// Replays on every reconnect. The SDK is already up and the callback is already
+	// installed, so there is nothing to do.
+	if (eos::is_eos_initialized()) {
+		PLOGD.printf("EOS already initialized, skipping re-initialize");
+		return;
+	}
+
 	auto initialize_eos = std::static_pointer_cast<initialize_eos_packet>(packet);
 
 	EOS_InitializeOptions options{};

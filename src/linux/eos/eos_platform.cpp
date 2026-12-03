@@ -19,7 +19,7 @@ void eos_platform::create_platform(EOS_Platform_Options const& options) {
 		// reconnect. Creating a second one stacks another messaging stack on top of
 		// the live one, so ignore the repeat.
 		if (hPlatform != NULL) {
-			PLOGI.printf("Platform already created, ignoring repeated EOS_Platform_Create");
+			PLOGD.printf("Platform already created, ignoring repeated EOS_Platform_Create");
 			return;
 		}
 	}

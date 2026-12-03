@@ -8,6 +8,14 @@
 
 emulator_client* client;
 EmulatorStauts emulator_initializer::init() {
+	// VRChat calls EOS_Initialize more than once. Without this, each call builds a
+	// second client, opens a second socket, and abandons the first — which is the
+	// connect/close flap you see in the first second of every launch.
+	if (client != nullptr) {
+		PLOGD.printf("Emulator client already running, reusing it");
+		return EmulatorStauts::OK;
+	}
+
 	std::optional<std::string> config = utils::read_file("config.json");
 	if (!config.has_value()) {
 		nlohmann::json json;

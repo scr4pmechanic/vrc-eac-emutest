@@ -22,6 +22,11 @@ void emulator_client::connect(int tcp_port) {
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {
+	// An EOS call before EOS_Initialize has no transport yet.
+	if (sender == nullptr) {
+		PLOGW.printf("Packet dropped, transport not started: name=%s", packet->get_name().c_str());
+		return;
+	}
 	sender->send_packet(packet);
 }
 
@@ -34,6 +39,10 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 	request->serialize(serialized);
 
 	auto res = requests::post(std::format("http://{}:{}/task", address, http_port).c_str(), serialized.dump());
+	if (res == nullptr) {
+		PLOGE.printf("[HTTP] The request did not complete");
+		return nullptr;
+	}
 	if (res->status_code != 200) {
 		PLOGE.printf("[HTTP] The server has returned an error: %d", res->status_code);
 		return nullptr;

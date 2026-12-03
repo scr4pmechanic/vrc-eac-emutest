@@ -3,6 +3,7 @@
 #include <format>
 #include <functional>
 
+#include "../eos_impl/eos_anticheat_impl.h"
 #include "common/protocol/packet_codec.h"
 #include "plog/Log.h"
 
@@ -44,6 +45,9 @@ void websocket_client::run(std::string const& server_address, int port) {
 	};
 	client.onclose = [this]() {
 		connected.store(false);
+		// A live session is now orphaned on the Linux side. Queue the recreate so it
+		// only happens for a real drop, not for a world switch.
+		anticheat_session_lost_on_disconnect();
 		PLOGD.printf("Connection closed");
 	};
 	client.onmessage = [&](const std::string& msg) {

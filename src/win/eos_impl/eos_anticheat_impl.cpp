@@ -21,6 +21,11 @@ namespace {
 	EOS_ProductUserId last_begin_user_id = 0;
 	EOS_EAntiCheatClientMode last_begin_mode = 0;
 
+	// The game drives EndSession/BeginSession itself on a world switch, so recreating
+	// on every connect duplicates that. Only a session that was alive when the
+	// transport dropped needs one.
+	std::atomic<bool> session_needs_recreate = false;
+
 	struct integrity_violation_registration {
 		EOS_NotificationId id;
 		void* client_data;
@@ -98,6 +103,8 @@ DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient handle, const EOS_Ant
 		last_begin_user_id = options->LocalUserId;
 		last_begin_mode = options->Mode;
 	}
+	// The game asked for a session itself, so a pending recreate is redundant.
+	session_needs_recreate.store(false);
 
 	return EOS_Success;
 }
@@ -112,6 +119,7 @@ DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient handle, const EOS_AntiC
 		std::lock_guard lock(session_state_mutex);
 		has_active_session = false;
 	}
+	session_needs_recreate.store(false);
 
 	return EOS_Success;
 }
@@ -133,6 +141,18 @@ DummyEOS_AntiCheatClient_ReceiveMessageFromServer(EOS_HAntiCheatClient handle, c
 	return EOS_Success;
 }
 
+void anticheat_session_lost_on_disconnect() {
+	{
+		std::lock_guard lock(session_state_mutex);
+		if (!has_active_session) {
+			return;
+		}
+	}
+
+	session_needs_recreate.store(true);
+	PLOGD.printf("Transport dropped under a live AntiCheat session, recreate queued");
+}
+
 void recreate_anticheat_session_if_needed() {
 	int32_t api_version;
 	EOS_ProductUserId user_id;
@@ -151,7 +171,13 @@ void recreate_anticheat_session_if_needed() {
 		return;
 	}
 
-	PLOGW.printf("Recreating AntiCheat session...");
+	// Consume the flag. A world switch reconnects nothing, so the game's own
+	// BeginSession is the only thing that should run there.
+	if (!session_needs_recreate.exchange(false)) {
+		return;
+	}
+
+	PLOGW.printf("Recreating AntiCheat session after a transport drop...");
 
 	// The socket dropped, so the SDK-side session is already gone and sending
 	// EndSession here only yields "No session is active". Rebind and begin directly;

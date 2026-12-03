@@ -1,5 +1,7 @@
 #include "bootstrapper.h"
 
+#include <chrono>
+
 #include <MinHook.h>
 #include <common/constants.h>
 #include <plog/Formatters/TxtFormatter.h>
@@ -23,6 +25,7 @@ int bootstrapper::Dummy_WinMain() {
 	http_server::run(http_port);
 
 	bool was_connected = false;
+	auto last_status = std::chrono::steady_clock::now();
 
 	while (true) {
 		const bool connected = websocket_server::has_connection();
@@ -30,19 +33,25 @@ int bootstrapper::Dummy_WinMain() {
 		if (was_connected && !connected) {
 			// Falling edge only. The transport is gone, so the session is dead and has
 			// to be ended once here rather than on every iteration.
-			auto anticheat_interface = eos_platform::get_anticheat_client_interface();
-
-			if (anticheat_interface == NULL) {
-				PLOGF.printf("Could not retrieve anticheat client interface");
+			if (!eos_platform::is_platform_created()) {
+				// The first connection of a launch often drops before Create has been
+				// dispatched. There is no session yet, so this is not a failure.
+				PLOGW.printf("Client dropped before the platform was created, nothing to end");
 			} else {
-				EOS_AntiCheatClient_EndSessionOptions options{};
-				options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-				auto result = eos_anticheat::end_session(anticheat_interface, options);
+				auto anticheat_interface = eos_platform::get_anticheat_client_interface();
 
-				if (result == EOS_Success) {
-					PLOGI.printf("Abnormal client shutdown detected, AntiCheat session automatically ended");
-				} else if (result != EOS_NotConfigured) {
-					PLOGE.printf("Abnormal client shutdown detected, but failed to automatically end AntiCheat session (result=%d)", result);
+				if (anticheat_interface == NULL) {
+					PLOGW.printf("Could not retrieve anticheat client interface");
+				} else {
+					EOS_AntiCheatClient_EndSessionOptions options{};
+					options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
+					auto result = eos_anticheat::end_session(anticheat_interface, options);
+
+					if (result == EOS_Success) {
+						PLOGI.printf("Abnormal client shutdown detected, AntiCheat session automatically ended");
+					} else if (result != EOS_NotConfigured) {
+						PLOGE.printf("Abnormal client shutdown detected, but failed to automatically end AntiCheat session (result=%d)", result);
+					}
 				}
 			}
 		}
@@ -51,6 +60,17 @@ int bootstrapper::Dummy_WinMain() {
 			PLOGI.printf("Client reconnected. Resuming EOS loop");
 		}
 		was_connected = connected;
+
+		// Pacing messages no longer log per packet, so a periodic summary keeps the
+		// log useful without the per-tick noise.
+		const auto now = std::chrono::steady_clock::now();
+		if (now - last_status >= std::chrono::seconds(30)) {
+			last_status = now;
+			PLOGI.printf("Status: connected=%d eos=%d platform=%d",
+				connected ? 1 : 0,
+				eos::is_eos_initialized() ? 1 : 0,
+				eos_platform::is_platform_created() ? 1 : 0);
+		}
 
 		Sleep(1000 / 30);  // emulate 30 fps
 

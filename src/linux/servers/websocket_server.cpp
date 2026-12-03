@@ -41,6 +41,17 @@ namespace {
 
 	std::chrono::steady_clock::time_point last_anticheat_send;
 	bool has_sent_anticheat = false;
+
+	// Pacing is constant-state, so logging it per message buries everything else.
+	// One line when a burst starts, one when it drains, and a count for the drops.
+	bool in_defer_burst = false;
+	size_t burst_deferred = 0;
+
+	void reset_pacing_state() {
+		has_sent_anticheat = false;
+		in_defer_burst = false;
+		burst_deferred = 0;
+	}
 }
 
 void websocket_server::run_server(int port) {
@@ -68,7 +79,7 @@ void websocket_server::run_server(int port) {
 		{
 			std::lock_guard send_lock(send_mutex);
 			send_queued_packets.clear();
-			has_sent_anticheat = false;
+			reset_pacing_state();
 		}
 		{
 			std::lock_guard receive_lock(receive_mutex);
@@ -144,15 +155,15 @@ void websocket_server::performSend() {
 
 	for (auto& packet : send_queued_packets) {
 		if (std::dynamic_pointer_cast<notify_message_to_server_packet>(packet) != nullptr) {
-			if (has_sent_anticheat) {
-				PLOGD.printf("Anticheat arrival gap: %lld ms", static_cast<long long>(
-					std::chrono::duration_cast<std::chrono::milliseconds>(now - last_anticheat_send).count()));
+			if (has_sent_anticheat && now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
+				deferred_packets.push_back(packet);
+				++burst_deferred;
 
-				if (now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
-					deferred_packets.push_back(packet);
-					PLOGD.printf("Anticheat packet deferred, backlog %d", static_cast<int>(deferred_packets.size()));
-					continue;
+				if (!in_defer_burst) {
+					in_defer_burst = true;
+					PLOGD.printf("Anticheat pacing: holding messages under the 250 ms floor");
 				}
+				continue;
 			}
 
 			last_anticheat_send = now;
@@ -181,15 +192,26 @@ void websocket_server::performSend() {
 	send_queued_packets.clear();
 	if (!deferred_packets.empty()) {
 		send_queued_packets.swap(deferred_packets);
+	} else if (in_defer_burst) {
+		// Nothing left to hold, so the burst is over.
+		in_defer_burst = false;
+		PLOGD.printf("Anticheat pacing: burst drained after %d held message(s)", static_cast<int>(burst_deferred));
+		burst_deferred = 0;
 	}
 }
 
 void websocket_server::performReceive() {
-	std::lock_guard lock(receive_mutex);
-	for (const auto packet : receive_queued_packets) {
+	// Swap the batch out instead of holding receive_mutex across the handlers. A
+	// handler that blocks would otherwise stall the websocket thread's onmessage.
+	std::vector<std::shared_ptr<packet> > pending_packets;
+	{
+		std::lock_guard lock(receive_mutex);
+		pending_packets.swap(receive_queued_packets);
+	}
+
+	for (const auto& packet : pending_packets) {
 		if (const auto handler = handler_registry::get_handler_by_id(packet->get_id())) {
 			handler(packet);
 		}
 	}
-	receive_queued_packets.clear();
 }

@@ -5,6 +5,10 @@
 #include "common/eos/eos_api.h"
 #include "eos_utils.h"
 
+// Reconnecting replays EOS_Initialize against a live SDK. That returns this, which
+// is a normal condition rather than a failure.
+constexpr int EOS_ALREADY_INITIALIZED = 15;
+
 bool initialized = false;
 void eos::initialize(EOS_InitializeOptions const& options) {
 	typedef EOS_EResult(EOS_CALL* EOS_Initialize)(EOS_InitializeOptions const*);
@@ -15,6 +19,11 @@ void eos::initialize(EOS_InitializeOptions const& options) {
 	}
 
 	auto status_code = eos_initialize(&options);
+	if (status_code == EOS_ALREADY_INITIALIZED) {
+		PLOGD.printf("EOS already initialized, reusing the existing instance");
+		initialized = true;
+		return;
+	}
 	if (status_code != EOS_Success) {
 		PLOGE.printf("Failed to initialize eos: %d", status_code);
 		return;
@@ -37,7 +46,7 @@ void eos::set_logging_callback(EOS_LogMessageFunc callback) {
 		PLOGE.printf("Failed to set logging callback: %d", status_code);
 		return;
 	}
-	PLOGI.printf("Logging callback has been set successfully");
+	PLOGD.printf("Logging callback has been set successfully");
 }
 
 void eos::set_log_level(int category, EOS_ELogLevel level) {
@@ -54,7 +63,7 @@ void eos::set_log_level(int category, EOS_ELogLevel level) {
 		PLOGE.printf("Failed to set log level: %d", status_code);
 		return;
 	}
-	PLOGI.printf("Log level has been set successfully: category=%d, level=%d", category, level);
+	PLOGD.printf("Log level has been set successfully: category=%d, level=%d", category, level);
 }
 
 EOS_EResult eos::product_user_id_to_string(EOS_ProductUserId user_id, char* out_buffer, int32_t* in_out_buffer_length) {
