@@ -13,7 +13,8 @@
 namespace {
 	int bad_request(HttpResponse* resp, const char* reason) {
 		PLOGE.printf("Bad request: %s", reason);
-		resp->status_code = 400;
+		// status_code is http_status, an enum; a bare 400 does not convert.
+		resp->status_code = static_cast<http_status>(400);
 		return resp->String(nlohmann::json({{"status", "error"}}).dump());
 	}
 }
@@ -58,7 +59,7 @@ void http_server::init() {
 			return resp->String(output_json.dump());
 		} catch (const std::exception& e) {
 			PLOGE.printf("Handler threw: %s", e.what());
-			resp->status_code = 500;
+			resp->status_code = static_cast<http_status>(500);
 			return resp->String(nlohmann::json({{"status", "error"}}).dump());
 		}
 	});

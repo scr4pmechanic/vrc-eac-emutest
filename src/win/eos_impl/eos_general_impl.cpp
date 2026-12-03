@@ -34,14 +34,18 @@ dummy_func() {
 		reinterpret_cast<LPCSTR>(return_address),
 		&module);
 
+	// A call through a JIT or a detached page resolves to no module. Only compute the
+	// offset when there is a base to subtract, otherwise the difference underflows.
 	char module_path[MAX_PATH]{};
+	uintptr_t module_offset = 0;
 	if (module != nullptr) {
 		GetModuleFileNameA(module, module_path, MAX_PATH);
+		module_offset = return_address - reinterpret_cast<uintptr_t>(module);
 	}
 
 	PLOGW.printf("Unimplemented export called from %s+0x%llx",
-		module_path,
-		static_cast<unsigned long long>(return_address - reinterpret_cast<uintptr_t>(module)));
+		module != nullptr ? module_path : "<unknown>",
+		static_cast<unsigned long long>(module_offset));
 }
 
 void replay_eos_initialize_if_needed() {

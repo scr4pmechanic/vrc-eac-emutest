@@ -6,10 +6,10 @@
 #include <future>
 
 class websocket_server {
-	static void run_server(int port);
-
 public:
 	static void launch(int port);
+
+	static void run_server(int port);
 
 	static void send_packet(const std::shared_ptr<packet>& packet);
 
@@ -19,11 +19,15 @@ public:
 	// after a transport drop from the game genuinely asking for a new session.
 	static uint32_t connection_generation();
 
+	// Restarts the pacing floor and the liveness clock. Called on every session
+	// boundary: the idle interval before a begin/end belongs to the previous
+	// session, not the one starting now.
+	static void note_session_boundary();
+
 	static void wait_for_connection();
 
 	static void tick();
 
-private:
 	static void performSend();
 
 	static void performReceive();

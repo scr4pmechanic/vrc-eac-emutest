@@ -7,11 +7,17 @@
 #include "common/utils.h"
 #include "emulator_client.h"
 #include "json.hpp"
+#include "logging.h"
 
 void init() {
 	exception_handler::init();
-	utils::create_console();
-	printf("Console Initialized\n");
+
+	// Chooses MelonLoader's sinks when it is the host, and allocates our own console
+	// only when it is not. This replaces utils::create_console(), which both allocated
+	// the window and called plog::init and would overwrite the appenders chosen here.
+	win_logging::init("EOSSDK-Win64-Shipping");
+
+	PLOGI.printf("Console Initialized");
 }
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {

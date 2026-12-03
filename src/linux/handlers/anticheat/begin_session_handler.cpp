@@ -47,6 +47,9 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	// and leave the session alone.
 	if (first_on_connection && eos_anticheat::is_session_active()) {
 		anticheat_notification::ensure_message_to_server_bound(anticheat_interface, EOS_ANTICHEATCLIENT_ADDNOTIFYMESSAGETOSERVER_API_LATEST);
+		// The client is about to re-handshake on the new socket, so the idle interval
+		// measured against the dead one is meaningless.
+		websocket_server::note_session_boundary();
 		PLOGI.printf("BeginSession replayed after reconnect, keeping the live AntiCheat session");
 		return;
 	}
@@ -70,6 +73,7 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 
 	auto begin_result = eos_anticheat::begin_session(anticheat_interface, options);
 	if (begin_result == EOS_Success) {
+		websocket_server::note_session_boundary();
 		PLOGI.printf("AntiCheat session successfully began");
 		return;
 	}
@@ -82,6 +86,7 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 
 	begin_result = eos_anticheat::begin_session(anticheat_interface, options);
 	if (begin_result == EOS_Success) {
+		websocket_server::note_session_boundary();
 		PLOGI.printf("AntiCheat session successfully recreated");
 	} else {
 		PLOGE.printf("Failed to begin AntiCheat session after recovery (begin=%d, end=%d)", begin_result, end_result);

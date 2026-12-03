@@ -28,6 +28,7 @@ int bootstrapper::Dummy_WinMain() {
 	websocket_server::launch(tcp_port);
 
 	bool was_connected = false;
+	bool last_nominal = true;
 	auto last_status = std::chrono::steady_clock::now();
 
 	while (true) {
@@ -43,24 +44,38 @@ int bootstrapper::Dummy_WinMain() {
 			if (!eos_platform::is_platform_created()) {
 				// The first connection of a launch often drops before Create has been
 				// dispatched. There is nothing bound yet, so this is not a failure.
-				PLOGW.printf("Client dropped before the platform was created, nothing to unbind");
+				PLOGD.printf("Client dropped before the platform was created, nothing to unbind");
 			} else {
 				anticheat_notification::clear_message_to_server_bound();
-				PLOGI.printf("Abnormal client shutdown detected, AntiCheat session kept alive");
+				// A tunnel drop, not a shutdown: the client is still running and replays
+				// its BeginSession on reconnect. The websocket layer logged the close.
+				PLOGD.printf("Transport dropped, AntiCheat session kept alive");
 			}
 		}
 
 		if (!was_connected && connected) {
-			PLOGI.printf("Client reconnected. Resuming EOS loop");
+			PLOGI.printf("Client connected, resuming EOS loop");
 		}
 		was_connected = connected;
 
-		// Pacing messages no longer log per packet, so a periodic summary keeps the
-		// log useful without the per-tick noise.
-		const auto now = std::chrono::steady_clock::now();
-		if (now - last_status >= std::chrono::seconds(30)) {
-			last_status = now;
+		// Pacing messages log once per tick at verbose now, so the only thing left to
+		// sample is the overall state. Log every transition, and repeat the sample every
+		// 30 s only while something is actually wrong.
+		const bool nominal = connected
+			&& eos_platform::is_platform_created()
+			&& eos_anticheat::is_session_active();
+		if (nominal != last_nominal) {
+			last_nominal = nominal;
 			PLOGD.printf("Status: connected=%d platform=%d session=%d",
+				connected ? 1 : 0,
+				eos_platform::is_platform_created() ? 1 : 0,
+				eos_anticheat::is_session_active() ? 1 : 0);
+		}
+
+		const auto now = std::chrono::steady_clock::now();
+		if (!nominal && now - last_status >= std::chrono::seconds(30)) {
+			last_status = now;
+			PLOGD.printf("Status still degraded: connected=%d platform=%d session=%d",
 				connected ? 1 : 0,
 				eos_platform::is_platform_created() ? 1 : 0,
 				eos_anticheat::is_session_active() ? 1 : 0);

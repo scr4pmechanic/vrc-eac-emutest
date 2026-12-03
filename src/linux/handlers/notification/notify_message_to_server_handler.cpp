@@ -41,10 +41,10 @@ namespace anticheat_notification {
 		if (handle != 0) {
 			current_handle = handle;
 		}
-		// A replay can land before begin_session supplies an interface. Leave the flag
-		// down so a later call with a handle still binds.
+		// A replay can land before begin_session supplies an interface, and it always
+		// does on reconnect. That is the normal order, not a problem, so this is verbose.
 		if (current_handle == 0) {
-			PLOGD.printf("Cannot bind AddNotifyMessageToServer yet, no interface");
+			PLOGV.printf("Cannot bind AddNotifyMessageToServer yet, no interface");
 			return;
 		}
 
@@ -58,7 +58,7 @@ namespace anticheat_notification {
 		}
 
 		message_to_server_bound = true;
-		PLOGI.printf("AntiCheatClient_AddNotifyMessageToServer bound");
+		PLOGD.printf("AntiCheatClient_AddNotifyMessageToServer bound");
 	}
 
 	void clear_message_to_server_bound() {

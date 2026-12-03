@@ -10,6 +10,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <format>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -39,9 +41,10 @@ namespace {
 	// pathological stall.
 	constexpr size_t MAX_DEFERRED_ANTICHEAT = 64;
 
-	// A live session that goes this quiet is already on its way to a timeout, and
-	// the direction it went quiet in says which half is at fault.
-	constexpr auto ANTICHEAT_QUIET_WARN = std::chrono::seconds(5);
+	// The chain legitimately goes quiet for ~5 s while the client computes a
+	// challenge, so a 5 s threshold fires on every handshake. 8 s clears the cadence
+	// and still catches a genuinely dead chain.
+	constexpr auto ANTICHEAT_QUIET_WARN = std::chrono::seconds(8);
 
 	std::chrono::steady_clock::time_point last_anticheat_send;
 	std::chrono::steady_clock::time_point last_anticheat_activity;
@@ -61,27 +64,37 @@ namespace {
 	void note_anticheat_activity() {
 		last_anticheat_activity = std::chrono::steady_clock::now();
 	}
+}
 
-	void watch_anticheat_liveness() {
-		if (!has_active_connection.load() || !eos_anticheat::is_session_active()) {
-			anticheat_quiet = false;
-			return;
-		}
-
-		const auto now = std::chrono::steady_clock::now();
-		const auto quiet_for = now - last_anticheat_activity;
-
-		if (quiet_for > ANTICHEAT_QUIET_WARN) {
-			if (!anticheat_quiet) {
-				anticheat_quiet = true;
-				PLOGW.printf("No AntiCheat traffic for %lld ms while a session is live",
-					static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(quiet_for).count()));
-			}
-		} else if (anticheat_quiet) {
-			anticheat_quiet = false;
-			PLOGI.printf("AntiCheat traffic resumed");
-		}
+// Defined as a member (not a free function in the anonymous namespace): tick()
+// resolves the unqualified call to the class scope, so a free function here would
+// leave the member declared and never defined.
+void websocket_server::watch_anticheat_liveness() {
+	if (!has_active_connection.load() || !eos_anticheat::is_session_active()) {
+		anticheat_quiet = false;
+		return;
 	}
+
+	const auto now = std::chrono::steady_clock::now();
+	const auto quiet_for = now - last_anticheat_activity;
+
+	if (quiet_for > ANTICHEAT_QUIET_WARN) {
+		if (!anticheat_quiet) {
+			anticheat_quiet = true;
+			PLOGW.printf("No AntiCheat traffic for %lld ms while a session is live",
+				static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(quiet_for).count()));
+		}
+	} else if (anticheat_quiet) {
+		anticheat_quiet = false;
+		PLOGD.printf("AntiCheat traffic resumed");
+	}
+}
+
+void websocket_server::note_session_boundary() {
+	// Guarded by send_mutex because it mutates the pacing state that performSend
+	// owns. Handlers run from performReceive, which never holds it.
+	std::lock_guard send_lock(send_mutex);
+	reset_pacing_state();
 }
 
 void websocket_server::run_server(int port) {
@@ -93,7 +106,7 @@ void websocket_server::run_server(int port) {
 	service.ping_interval = 15000;
 
 	service.onopen = [&](const WebSocketChannelPtr& channel, const HttpRequestPtr& req) {
-		PLOGD.printf("A connection established");
+		// No line here: the bootstrapper owns the connection message.
 		{
 			std::lock_guard lock(channels_mutex);
 			channels.push_back(channel);
@@ -105,13 +118,14 @@ void websocket_server::run_server(int port) {
 	};
 	service.onclose = [&](const WebSocketChannelPtr& channel) {
 		// status is atomic, so it cannot be handed to the variadic logger directly.
-		PLOGW.printf("Connection closed (status=%d)", static_cast<int>(channel->status.load()));
+		const int status = static_cast<int>(channel->status.load());
 
 		std::lock_guard channels_lock(channels_mutex);
 		channels.erase(std::remove_if(channels.begin(), channels.end(), [&](const WebSocketChannelPtr& current) {
 			return current == channel;
 		}), channels.end());
 		if (!channels.empty()) {
+			PLOGD.printf("Connection closed (status=%d), %zu still open", status, channels.size());
 			return;
 		}
 
@@ -125,7 +139,8 @@ void websocket_server::run_server(int port) {
 			std::lock_guard receive_lock(receive_mutex);
 			receive_queued_packets.clear();
 		}
-		PLOGW.printf("Connection closed. Waiting for the next client...");
+		// One line for the event, not two.
+		PLOGI.printf("Connection closed (status=%d), waiting for the next client", status);
 	};
 	service.onmessage = [](const WebSocketChannelPtr& channel, const std::string& msg) {
 		// An exception escaping here unwinds through hv's event loop. Decode in a
@@ -205,10 +220,20 @@ void websocket_server::performSend() {
 
 	std::lock_guard send_lock(send_mutex);
 
+	// The queue drains every tick but is empty on most of them; skipping the walk
+	// keeps idle cost flat.
+	if (send_queued_packets.empty()) {
+		return;
+	}
+
 	const auto now = std::chrono::steady_clock::now();
 	std::vector<std::shared_ptr<packet> > deferred_packets;
 	std::vector<std::shared_ptr<packet> > requeued_packets;
 	bool transport_down = false;
+
+	// Per-id counts for the single summary line at the end. One line per packet was
+	// ~410 lines in a 12 minute session and said nothing the count does not.
+	std::map<int, int> sent_counts;
 
 	// Count first. EAC does not emit at 4 Hz: its handshake lands as one burst, and
 	// a burst has to go out whole or the peer sees a hole in the sequence and the
@@ -254,6 +279,8 @@ void websocket_server::performSend() {
 			continue;
 		}
 
+		++sent_counts[packet->get_id()];
+
 		if (anticheat) {
 			last_anticheat_send = now;
 			has_sent_anticheat = true;
@@ -267,6 +294,20 @@ void websocket_server::performSend() {
 		deferred_packets.erase(
 			deferred_packets.begin(),
 			deferred_packets.begin() + dropped);
+	}
+
+	if (!sent_counts.empty()) {
+		std::string detail;
+		for (const auto& [id, count] : sent_counts) {
+			detail += std::format(" id{}x{}", id, count);
+		}
+		if (!deferred_packets.empty()) {
+			detail += std::format(" ({} deferred)", deferred_packets.size());
+		}
+		if (!requeued_packets.empty()) {
+			detail += std::format(" ({} requeued)", requeued_packets.size());
+		}
+		PLOGV.printf("Sent%s", detail.c_str());
 	}
 
 	// Held and unsent packets keep their order and go out on the tick that opens the

@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <format>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <plog/Log.h>
@@ -16,19 +18,44 @@
 #include "../servers/websocket_server.h"
 
 namespace {
-	// VRChat re-sends EOS_Connect_Login with the byte-identical token when
-	// GetLoginStatus has not reported LoggedIn inside its retry window (observed at
-	// ~600 ms). Running the second one as a fresh backend auth replaces the first
-	// session's continuance token and leaves the game holding the stale one, which
-	// is what makes it look like two clients logging in at once.
+	// VRChat re-sends EOS_Connect_Login with the same account when GetLoginStatus has
+	// not reported LoggedIn inside its retry window (observed at ~600 ms). Running the
+	// second one as a fresh backend auth replaces the first session's continuance
+	// token and leaves the game holding the stale one, which is what makes it look
+	// like two clients logging in at once.
 	//
 	// The mutex serializes logins: two auths in flight complete out of order and the
 	// loser's token is what gets stored, so the cache has to be written and read
-	// under it. A repeat token is answered from the stored result instead.
+	// under it. A repeat is answered from the stored result instead.
 	std::mutex login_mutex;
-	std::string last_token;
+	std::string last_key;
 	std::shared_ptr<login_response> last_result;
 	bool last_result_valid = false;
+	std::chrono::steady_clock::time_point last_result_time;
+
+	// The replay window. The retry lands well inside it; a deliberate re-login after
+	// a pause does not, so it still gets a real auth.
+	constexpr auto LOGIN_REPLAY_WINDOW = std::chrono::seconds(2);
+
+	// The token is a JWT and VRChat mints a fresh one for every call: identical
+	// subject, identical length, different "nonce" claim. Keying on the raw bytes
+	// therefore never hits. The nonce sits late in the payload, while the payload
+	// opens with the stable user id, so a prefix of it identifies the caller and
+	// ignores the per-call churn.
+	std::string make_login_key(const login_request& request) {
+		if (!request.has_credentials) {
+			return {};
+		}
+
+		const std::string token = request.credentials.Token.c_str();
+		const auto payload = token.find('.');
+		if (payload == std::string::npos) {
+			return std::to_string(request.credentials.Type) + ":" + token;
+		}
+
+		constexpr size_t KEY_PREFIX = 48;
+		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, KEY_PREFIX);
+	}
 }
 
 void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) {
@@ -51,19 +78,14 @@ void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) 
 
 std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request) {
 	auto request_login = std::static_pointer_cast<login_request>(request);
-
-	// Keyed on the token alone: the credential type is constant for a given client,
-	// and including it only adds a way for the key to drift between two identical
-	// retries.
-	std::string cache_key;
-	if (request_login->has_credentials) {
-		cache_key = request_login->credentials.Token.c_str();
-	}
+	const std::string cache_key = make_login_key(*request_login);
 
 	std::lock_guard login_lock(login_mutex);
 
-	if (!cache_key.empty() && last_result_valid && cache_key == last_token) {
-		PLOGD.printf("Repeat login for the same token, replaying the cached result");
+	const auto now = std::chrono::steady_clock::now();
+	if (!cache_key.empty() && last_result_valid && cache_key == last_key &&
+		now - last_result_time < LOGIN_REPLAY_WINDOW) {
+		PLOGD.printf("Repeat login for the same account, replaying the cached result");
 
 		// Replay through the same callback so the response shape cannot drift from
 		// the real path.
@@ -78,26 +100,27 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	}
 
 	if (!cache_key.empty() && last_result_valid) {
-		// With the token as the whole key this should never print. If it does, the two
-		// retries are not carrying identical bytes and the lengths will show where.
-		PLOGD.printf("Login cache miss: key='%s' (%zu) cached='%s' (%zu)",
-			cache_key.c_str(), cache_key.size(), last_token.c_str(), last_token.size());
+		// Only reachable on a key change or after the window: an account switch, or a
+		// retry that arrived too late. The key is short, so the line stays readable.
+		PLOGD.printf("Login cache miss: key='%s' cached='%s' age=%lld ms",
+			cache_key.c_str(), last_key.c_str(),
+			static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - last_result_time).count()));
 	}
 
-	std::string logText = "Processing Login:\n";
+	// One line plus the token at verbose. The full JWT at info was a 351 character
+	// blob twice per launch.
 	if (request_login->has_credentials) {
-		logText.append(" - Credentials\n");
-		logText.append(std::format("    ApiVersion: {}\n", request_login->credentials.ApiVersion));
-		logText.append(std::format("    Type: {}\n", request_login->credentials.Type));
-		logText.append(std::format("    Token: {}\n", request_login->credentials.Token.c_str()));
+		PLOGI.printf("Processing Login: type=%d api=%d key='%s'",
+			request_login->credentials.Type, request_login->api_version, cache_key.c_str());
+		PLOGV.printf("  token=%s", request_login->credentials.Token.c_str());
+	} else {
+		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
 	}
 	if (request_login->has_login_info) {
-		logText.append(" - Login Info\n");
-		logText.append(std::format("    ApiVersion: {}\n", request_login->user_login_info.ApiVersion));
-		logText.append(std::format("    DisplayName: {}\n", request_login->user_login_info.DisplayName.c_str()));
-		logText.append(std::format("    NsaIdToken: {}", request_login->user_login_info.NsaIdToken.c_str()));
+		PLOGV.printf("  login info: display='%s' nsaid='%s'",
+			request_login->user_login_info.DisplayName.c_str(),
+			request_login->user_login_info.NsaIdToken.c_str());
 	}
-	PLOGI.printf("%s", logText.c_str());
 
 	EOS_Connect_LoginOptions options{};
 	options.ApiVersion = request_login->api_version;
@@ -150,12 +173,10 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 
 	const auto login_result = eos_connect::login(connect_interface, options, &lock, &request_login_callback);
 	if (login_result != EOS_Success) {
-		// Not fatal. The call is async: the return code says whether it was accepted,
-		// not what the outcome is. A first login on a device with no PUID returns
-		// EOS_InvalidUser (3) here and then fires the callback ~270 ms later with
-		// EOS_Success and a real PUID. Returning the sync code throws that away and
-		// hands the game (3, PUID 0) instead.
-		PLOGW.printf("eos_connect::login returned %d, waiting for the callback anyway", login_result);
+		// Not fatal, and on a device with no PUID it is the normal shape: the call is
+		// async, so the return code only says whether it was accepted. EOS_InvalidUser
+		// (3) is followed ~250 ms later by a callback with EOS_Success and a real PUID.
+		PLOGD.printf("eos_connect::login returned %d, waiting for the callback anyway", login_result);
 	}
 
 	// Bounded so a lost callback still cannot park this HTTP worker for good.
@@ -174,9 +195,10 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	// continuance token. A transient error is not cached, so a real retry re-auths.
 	if (response && !cache_key.empty() &&
 		(response->result_code == EOS_Success || response->continuance_token != 0)) {
-		last_token = cache_key;
+		last_key = cache_key;
 		last_result = response;
 		last_result_valid = true;
+		last_result_time = std::chrono::steady_clock::now();
 	}
 
 	return response;

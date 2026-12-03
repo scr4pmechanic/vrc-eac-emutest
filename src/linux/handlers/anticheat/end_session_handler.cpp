@@ -5,10 +5,9 @@
 
 #include "../../eos/eos_anticheat.h"
 #include "../../eos/eos_platform.h"
+#include "../../servers/websocket_server.h"
 
 void end_session_handler::handle(std::shared_ptr<packet> packet) {
-	auto end_session = std::static_pointer_cast<end_session_packet>(packet);
-
 	auto anticheat_interface = eos_platform::get_anticheat_client_interface();
 	if (anticheat_interface == NULL) {
 		PLOGF.printf("Could not retrieve anticheat client interface");
@@ -17,6 +16,7 @@ void end_session_handler::handle(std::shared_ptr<packet> packet) {
 
 	EOS_AntiCheatClient_EndSessionOptions options{};
 	options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
+
 	auto result = eos_anticheat::end_session(anticheat_interface, options);
 	if (result == EOS_Success) {
 		PLOGI.printf("AntiCheat session successfully ended");
@@ -27,4 +27,8 @@ void end_session_handler::handle(std::shared_ptr<packet> packet) {
 	} else {
 		PLOGE.printf("Failed to end AntiCheat session (result=%d)", result);
 	}
+
+	// Stop the liveness clock until the next begin, so the switch gap is not measured
+	// against the session that just ended.
+	websocket_server::note_session_boundary();
 }

@@ -4,6 +4,8 @@ project(EOSSDK-Win64-Shipping)
 add_library(EOSSDK-Win64-Shipping SHARED
         ${includes_deps}
         dllmain.cpp
+        logging.cpp
+        logging.h
         emulator_client.cpp
         emulator_client.h
         emulator_initializer.cpp
