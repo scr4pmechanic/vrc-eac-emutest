@@ -78,8 +78,7 @@ void client_packet_handler::replay_notify_message_to_server_bindings() {
 		client->send_packet(packet);
 	}
 
-	PLOGI.printf("Replayed %d AntiCheat notify binding(s)", static_cast<int>(callbacks.size()));
-	PLOGD.printf("AntiCheat bindings: %d", static_cast<int>(callbacks.size()));
+	PLOGD.printf("Replayed %d AntiCheat notify binding(s)", static_cast<int>(callbacks.size()));
 }
 
 void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {

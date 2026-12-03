@@ -48,7 +48,8 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 		return nullptr;
 	}
 	nlohmann::json json = nlohmann::json::parse(res->body);
-	PLOGI.printf("[HTTP] Response received: %s", json.dump().c_str());
+	// The full body is only interesting while tracing a specific call.
+	PLOGD.printf("[HTTP] Response received: %s", json.dump().c_str());
 	auto response = session_factory::create_response(json["id"]);
 	if (response == nullptr) {
 		PLOGF.printf("Invalid request id: %d", (unsigned char)json["id"]);

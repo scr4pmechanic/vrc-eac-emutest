@@ -1,7 +1,6 @@
 #include "login_handler.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -24,38 +23,9 @@ namespace {
 	// token and leaves the game holding the stale one, which is what makes it look
 	// like two clients logging in at once.
 	//
-	// The mutex serializes logins: two auths in flight complete out of order and the
-	// loser's token is what gets stored, so the cache has to be written and read
-	// under it. A repeat is answered from the stored result instead.
+	// Two auths in flight also complete out of order, so the whole handler is
+	// serialized: the repeat waits for the first to finish instead of racing it.
 	std::mutex login_mutex;
-	std::string last_key;
-	std::shared_ptr<login_response> last_result;
-	bool last_result_valid = false;
-	std::chrono::steady_clock::time_point last_result_time;
-
-	// The replay window. The retry lands well inside it; a deliberate re-login after
-	// a pause does not, so it still gets a real auth.
-	constexpr auto LOGIN_REPLAY_WINDOW = std::chrono::seconds(2);
-
-	// The token is a JWT and VRChat mints a fresh one for every call: identical
-	// subject, identical length, different "nonce" claim. Keying on the raw bytes
-	// therefore never hits. The nonce sits late in the payload, while the payload
-	// opens with the stable user id, so a prefix of it identifies the caller and
-	// ignores the per-call churn.
-	std::string make_login_key(const login_request& request) {
-		if (!request.has_credentials) {
-			return {};
-		}
-
-		const std::string token = request.credentials.Token.c_str();
-		const auto payload = token.find('.');
-		if (payload == std::string::npos) {
-			return std::to_string(request.credentials.Type) + ":" + token;
-		}
-
-		constexpr size_t KEY_PREFIX = 48;
-		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, KEY_PREFIX);
-	}
 }
 
 void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) {
@@ -78,40 +48,14 @@ void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) 
 
 std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request) {
 	auto request_login = std::static_pointer_cast<login_request>(request);
-	const std::string cache_key = make_login_key(*request_login);
 
 	std::lock_guard login_lock(login_mutex);
-
-	const auto now = std::chrono::steady_clock::now();
-	if (!cache_key.empty() && last_result_valid && cache_key == last_key &&
-		now - last_result_time < LOGIN_REPLAY_WINDOW) {
-		PLOGD.printf("Repeat login for the same account, replaying the cached result");
-
-		// Replay through the same callback so the response shape cannot drift from
-		// the real path.
-		vlock<std::shared_ptr<login_response>> replay_lock;
-		EOS_Connect_LoginCallbackInfo replay{};
-		replay.ResultCode = last_result->result_code;
-		replay.LocalUserId = last_result->local_user_id;
-		replay.ContinuanceToken = last_result->continuance_token;
-		replay.ClientData = &replay_lock;
-		request_login_callback(&replay);
-		return replay_lock.wait();
-	}
-
-	if (!cache_key.empty() && last_result_valid) {
-		// Only reachable on a key change or after the window: an account switch, or a
-		// retry that arrived too late. The key is short, so the line stays readable.
-		PLOGD.printf("Login cache miss: key='%s' cached='%s' age=%lld ms",
-			cache_key.c_str(), last_key.c_str(),
-			static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - last_result_time).count()));
-	}
 
 	// One line plus the token at verbose. The full JWT at info was a 351 character
 	// blob twice per launch.
 	if (request_login->has_credentials) {
-		PLOGI.printf("Processing Login: type=%d api=%d key='%s'",
-			request_login->credentials.Type, request_login->api_version, cache_key.c_str());
+		PLOGI.printf("Processing Login: type=%d api=%d",
+			request_login->credentials.Type, request_login->api_version);
 		PLOGV.printf("  token=%s", request_login->credentials.Token.c_str());
 	} else {
 		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
@@ -189,17 +133,5 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		return response;
 	}
 
-	auto response = lock.get();
-
-	// Cache anything the game can act on: a success, or an InvalidUser carrying a
-	// continuance token. A transient error is not cached, so a real retry re-auths.
-	if (response && !cache_key.empty() &&
-		(response->result_code == EOS_Success || response->continuance_token != 0)) {
-		last_key = cache_key;
-		last_result = response;
-		last_result_valid = true;
-		last_result_time = std::chrono::steady_clock::now();
-	}
-
-	return response;
+	return lock.get();
 }

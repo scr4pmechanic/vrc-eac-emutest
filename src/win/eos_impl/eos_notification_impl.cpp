@@ -109,7 +109,8 @@ DummyEOS_Connect_AddNotifyAuthExpiration(EOS_HConnect Handle, const EOS_Connect_
 		auth_expiration_registrations.push_back({id, ClientData, NotificationFn});
 	}
 
-	PLOGD.printf("AddNotifyAuthExpiration registered: id=%llu", static_cast<unsigned long long>(id));
+	// DummyEOS_Connect_AddNotifyAuthExpiration
+	PLOGV.printf("AddNotifyAuthExpiration registered: id=%llu", static_cast<unsigned long long>(id));
 	return id;
 }
 
@@ -119,7 +120,8 @@ DummyEOS_Connect_RemoveNotifyAuthExpiration(EOS_HConnect Handle, EOS_Notificatio
 	for (auto it = auth_expiration_registrations.begin(); it != auth_expiration_registrations.end(); ++it) {
 		if (it->id == InId) {
 			auth_expiration_registrations.erase(it);
-			PLOGD.printf("AddNotifyAuthExpiration removed: id=%llu", static_cast<unsigned long long>(InId));
+			// DummyEOS_Connect_RemoveNotifyAuthExpiration
+			PLOGV.printf("AddNotifyAuthExpiration removed: id=%llu", static_cast<unsigned long long>(InId));
 			return;
 		}
 	}
@@ -140,7 +142,8 @@ DummyEOS_Connect_AddNotifyLoginStatusChanged(EOS_HConnect Handle, const EOS_Conn
 		login_status_registrations.push_back({id, ClientData, NotificationFn});
 	}
 
-	PLOGD.printf("AddNotifyLoginStatusChanged registered: id=%llu", static_cast<unsigned long long>(id));
+	// DummyEOS_Connect_AddNotifyLoginStatusChanged
+	PLOGV.printf("AddNotifyLoginStatusChanged registered: id=%llu", static_cast<unsigned long long>(id));
 	return id;
 }
 
@@ -150,7 +153,8 @@ DummyEOS_Connect_RemoveNotifyLoginStatusChanged(EOS_HConnect Handle, EOS_Notific
 	for (auto it = login_status_registrations.begin(); it != login_status_registrations.end(); ++it) {
 		if (it->id == InId) {
 			login_status_registrations.erase(it);
-			PLOGD.printf("AddNotifyLoginStatusChanged removed: id=%llu", static_cast<unsigned long long>(InId));
+			// DummyEOS_Connect_RemoveNotifyLoginStatusChanged
+			PLOGV.printf("AddNotifyLoginStatusChanged removed: id=%llu", static_cast<unsigned long long>(InId));
 			return;
 		}
 	}
@@ -171,7 +175,8 @@ DummyEOS_Achievements_AddNotifyAchievementsUnlocked(EOS_HAchievements Handle, co
 		achievements_unlocked_registrations.push_back({id, ClientData, NotificationFn});
 	}
 
-	PLOGD.printf("AddNotifyAchievementsUnlocked registered: id=%llu", static_cast<unsigned long long>(id));
+	// DummyEOS_Achievements_AddNotifyAchievementsUnlocked
+	PLOGV.printf("AddNotifyAchievementsUnlocked registered: id=%llu", static_cast<unsigned long long>(id));
 	return id;
 }
 
@@ -199,7 +204,8 @@ DummyEOS_Achievements_AddNotifyAchievementsUnlockedV2(EOS_HAchievements Handle, 
 		achievements_unlocked_v2_registrations.push_back({id, ClientData, NotificationFn});
 	}
 
-	PLOGD.printf("AddNotifyAchievementsUnlockedV2 registered: id=%llu", static_cast<unsigned long long>(id));
+	// DummyEOS_Achievements_AddNotifyAchievementsUnlockedV2
+	PLOGV.printf("AddNotifyAchievementsUnlockedV2 registered: id=%llu", static_cast<unsigned long long>(id));
 	return id;
 }
 

@@ -42,10 +42,6 @@ void packet_sender::run_loopback() {
 				requeue = true;
 				break;
 			}
-
-			// Heartbeats fire at several Hz; keep the per-packet line off the debug
-			// level so it does not bury control traffic.
-			PLOGV.printf("Packet sent: name=%s id=%d", packet->get_name().c_str(), packet->get_id());
 		}
 
 		if (requeue) {

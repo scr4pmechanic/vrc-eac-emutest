@@ -11,17 +11,17 @@ void websocket_client::handle_receive(std::string const& msg) {
 	read_stream stream(msg.data(), msg.size());
 	auto packet = packet_codec::decode(stream);
 	if (packet == nullptr) {
-		PLOGF.printf("packet decoding failed");
+		PLOGE.printf("Packet decoding failed (%zu bytes)", msg.size());
 		return;
 	}
 
 	if (handler == nullptr) {
-		PLOGF.printf("Handler is not available!");
+		PLOGE.printf("Handler is not available, dropping packet %d", packet->get_id());
 		return;
 	}
 	auto handler_func = handler->get_handler_registry().try_get_handler(packet->get_id());
 	if (!handler_func.has_value()) {
-		PLOGF.printf("Invalid packet is going to be handled: %d", packet->get_id());
+		PLOGW.printf("No handler registered for packet id %d", packet->get_id());
 		return;
 	}
 	handler_func.value()(packet);
@@ -29,7 +29,7 @@ void websocket_client::handle_receive(std::string const& msg) {
 }
 
 void websocket_client::run(std::string const& server_address, int port) {
-	std::string wsAddress = std::format("ws://{}:{}", server_address, port);
+	std::string wsAddress = std::format("ws://{}:{}/", server_address, port);
 	PLOGI.printf("Connecting to the server: %s", wsAddress.c_str());
 
 	// connected is raised before on_connected() so nothing queues into a dead channel,
@@ -38,7 +38,7 @@ void websocket_client::run(std::string const& server_address, int port) {
 	// calls EOS_Platform_Create microseconds later.
 	client.onopen = [this]() {
 		connected.store(true);
-		PLOGD.printf("Connection established!");
+		PLOGD.printf("Connection established");
 		if (handler != nullptr) {
 			handler->on_connected();
 		}

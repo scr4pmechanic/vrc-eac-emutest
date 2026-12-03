@@ -6,6 +6,59 @@
 #include "common/utils.h"
 #include "win/emulator_client.h"
 
+namespace {
+	// The Linux-side DLL and this one share one config.json, so both flat keys and the
+	// nested ports object are accepted no matter which side wrote the file.
+	int read_port(const nlohmann::json& config, const char* flat_key, const char* nested_key, int fallback) {
+		if (config.contains(flat_key) && config[flat_key].is_number()) {
+			return config[flat_key].get<int>();
+		}
+		if (config.contains("ports") && config["ports"].is_object()
+			&& config["ports"].contains(nested_key) && config["ports"][nested_key].is_number()) {
+			return config["ports"][nested_key].get<int>();
+		}
+		return fallback;
+	}
+
+	// logger may be a bool (kept for existing configs) or a level name, so a noisy
+	// session can be dialled down without a rebuild.
+	plog::Severity parse_severity(const nlohmann::json& config) {
+		const nlohmann::json* value = nullptr;
+		if (config.contains("logger")) {
+			value = &config["logger"];
+		} else if (config.contains("logging")) {
+			value = &config["logging"];
+		} else {
+			return plog::debug;
+		}
+
+		if (value->is_boolean()) {
+			return value->get<bool>() ? plog::debug : plog::none;
+		}
+		if (!value->is_string()) {
+			return plog::debug;
+		}
+
+		const auto level = value->get<std::string>();
+		if (level == "verbose") {
+			return plog::verbose;
+		}
+		if (level == "debug") {
+			return plog::debug;
+		}
+		if (level == "info") {
+			return plog::info;
+		}
+		if (level == "warning") {
+			return plog::warning;
+		}
+		if (level == "error") {
+			return plog::error;
+		}
+		return plog::none;
+	}
+}
+
 emulator_client* client;
 EmulatorStauts emulator_initializer::init() {
 	// VRChat calls EOS_Initialize more than once. Without this, each call builds a
@@ -19,12 +72,10 @@ EmulatorStauts emulator_initializer::init() {
 	std::optional<std::string> config = utils::read_file("config.json");
 	if (!config.has_value()) {
 		nlohmann::json json;
-		nlohmann::json ports_obj;
 		json["ip"] = "192.168.XXX.XXX";
-		ports_obj["tcp"] = 7777;
-		ports_obj["http"] = 7778;
-		json["ports"] = ports_obj;
-		json["logger"] = true;
+		json["tcp"] = 7777;
+		json["http"] = 7778;
+		json["logger"] = "debug";
 		utils::write_file("config.json", json.dump(4));
 
 		printf("\n\r\n\r");
@@ -36,10 +87,15 @@ EmulatorStauts emulator_initializer::init() {
 	}
 
 	nlohmann::json json = nlohmann::json::parse(config.value());
-	bool use_logger = json["logger"];
-	utils::init_logger(true, use_logger ? plog::verbose : plog::none);
+	utils::set_log_level(parse_severity(json));
 
-	client = new emulator_client(json["ip"], json["ports"]["http"]);
-	client->connect(json["ports"]["tcp"]);
+	const auto http_port = read_port(json, "http", "http", 7778);
+	const auto tcp_port = read_port(json, "tcp", "tcp", 7777);
+	const auto address = json.contains("ip") && json["ip"].is_string()
+		? json["ip"].get<std::string>()
+		: std::string("127.0.0.1");
+
+	client = new emulator_client(address, http_port);
+	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }

@@ -1,10 +1,7 @@
 #include "bootstrapper.h"
 
-#include <chrono>
-
 #include <MinHook.h>
 #include <common/constants.h>
-#include <plog/Formatters/TxtFormatter.h>
 #include <plog/Log.h>
 #include <shlwapi.h>
 
@@ -29,7 +26,6 @@ int bootstrapper::Dummy_WinMain() {
 
 	bool was_connected = false;
 	bool last_nominal = true;
-	auto last_status = std::chrono::steady_clock::now();
 
 	while (true) {
 		const bool connected = websocket_server::has_connection();
@@ -58,24 +54,13 @@ int bootstrapper::Dummy_WinMain() {
 		}
 		was_connected = connected;
 
-		// Pacing messages log once per tick at verbose now, so the only thing left to
-		// sample is the overall state. Log every transition, and repeat the sample every
-		// 30 s only while something is actually wrong.
+		// Only transitions are logged; the repeating sample was pure volume.
 		const bool nominal = connected
 			&& eos_platform::is_platform_created()
 			&& eos_anticheat::is_session_active();
 		if (nominal != last_nominal) {
 			last_nominal = nominal;
 			PLOGD.printf("Status: connected=%d platform=%d session=%d",
-				connected ? 1 : 0,
-				eos_platform::is_platform_created() ? 1 : 0,
-				eos_anticheat::is_session_active() ? 1 : 0);
-		}
-
-		const auto now = std::chrono::steady_clock::now();
-		if (!nominal && now - last_status >= std::chrono::seconds(30)) {
-			last_status = now;
-			PLOGD.printf("Status still degraded: connected=%d platform=%d session=%d",
 				connected ? 1 : 0,
 				eos_platform::is_platform_created() ? 1 : 0,
 				eos_anticheat::is_session_active() ? 1 : 0);

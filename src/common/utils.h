@@ -9,7 +9,12 @@ class utils {
 public:
 	static void create_console();
 
-	static void init_logger(bool use_colored, plog::Severity severity, const std::optional<std::string>& log_file_path = std::nullopt);
+	// Installs logging once per process. With allow_melon_loader the MelonLoader API is
+	// used when it is the host; without it the console and a file beside the executable
+	// are used unconditionally. Safe to call from DllMain.
+	static void init_logging(const char* app_name, bool allow_melon_loader);
+
+	static void set_log_level(plog::Severity severity);
 
 	static void sleep(unsigned int ms);
 
