@@ -4,26 +4,15 @@
 #include "common/protocol/packets/create_platform_packet.h"
 #include "eos_platform_impl.h"
 
-#include <atomic>
 #include <mutex>
 
 namespace {
 	std::mutex platform_state_mutex;
 	bool has_platform_state = false;
 	create_platform_packet last_platform_packet;
-
-	// Nothing releases the previous platform, so replaying Create on every reconnect
-	// stacks another live platform on the Linux side, each with its own messaging
-	// websockets. Those piles of sockets are what produce the STOMP 401 storm. Create
-	// once; the platform survives reconnects.
-	std::atomic<bool> platform_created = false;
 }
 
 void replay_platform_create_if_needed() {
-	if (platform_created.load()) {
-		return;
-	}
-
 	create_platform_packet stored_packet;
 	{
 		std::lock_guard lock(platform_state_mutex);
@@ -34,8 +23,16 @@ void replay_platform_create_if_needed() {
 		stored_packet = last_platform_packet;
 	}
 
+	auto* client = emulator_client::get_instance();
+	if (client == nullptr) {
+		return;
+	}
+
+	// Replayed on every connect. Nothing releases the platform on the Linux side, so
+	// create_platform_handler has to ignore duplicates; the replay is what recovers a
+	// Create whose packet was lost with the previous transport.
 	auto packet = std::make_shared<create_platform_packet>(stored_packet);
-	emulator_client::get_instance()->send_packet(packet);
+	client->send_packet(packet);
 	PLOGI.printf("Replayed EOS_Platform_Create state");
 }
 
@@ -66,13 +63,19 @@ DummyEOS_Platform_Create(EOS_Platform_Options* options) {
 	if (options->TaskNetworkTimeoutSeconds != nullptr) {
 		packet->task_network_timeout_seconds = *options->TaskNetworkTimeoutSeconds;
 	}
-	emulator_client::get_instance()->send_packet(packet);
+
+	auto* client = emulator_client::get_instance();
+	if (client == nullptr) {
+		PLOGF.printf("EOS_Platform_Create called before EOS_Initialize");
+		return 0x28B857C4A60;
+	}
+	client->send_packet(packet);
+
 	{
 		std::lock_guard lock(platform_state_mutex);
 		has_platform_state = true;
 		last_platform_packet = *packet;
 	}
-	platform_created.store(true);
 	return 0x28B857C4A60;
 }
 

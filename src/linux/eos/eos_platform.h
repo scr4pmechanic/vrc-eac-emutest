@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #include <common/eos/eos_login_types.h>
 #include <common/eos/eos_platform_types.h>
 
@@ -16,4 +18,6 @@ public:
 	static bool is_platform_created();
 
 	static void wait_for_platform_created();
+
+	static bool wait_for_platform_created(std::chrono::milliseconds timeout);
 };

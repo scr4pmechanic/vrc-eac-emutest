@@ -13,7 +13,7 @@ emulator_client::emulator_client(std::string address, int http_port) : address(a
 }
 
 void emulator_client::connect(int tcp_port) {
-	sender = std::make_shared<packet_sender>(client.getWebsocketClient());
+	sender = std::make_shared<packet_sender>(client);
 	sender->start();
 	std::shared_ptr<packet_handler> handler = std::make_shared<client_packet_handler>(sender);
 	client.set_packet_handler(handler);

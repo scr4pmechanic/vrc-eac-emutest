@@ -7,9 +7,10 @@
 
 #include "common/protocol/packet.h"
 #include "hv/WebSocketClient.h"
+#include "websocket_client.h"
 
 class packet_sender {
-	hv::WebSocketClient& websocket_client;
+	websocket_client& client;
 	std::mutex send_mutex;
 	std::condition_variable cv;
 	std::vector<std::shared_ptr<packet>> queued_packet;
@@ -17,7 +18,7 @@ class packet_sender {
 	void run_loopback();
 
 public:
-	packet_sender(hv::WebSocketClient& websocket_client);
+	packet_sender(websocket_client& client);
 
 	void start();
 

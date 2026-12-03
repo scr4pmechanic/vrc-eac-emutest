@@ -13,6 +13,17 @@ namespace {
 }
 
 void eos_platform::create_platform(EOS_Platform_Options const& options) {
+	{
+		std::lock_guard lock(platform_mutex);
+		// Nothing releases the platform, so the client replays Create on every
+		// reconnect. Creating a second one stacks another messaging stack on top of
+		// the live one, so ignore the repeat.
+		if (hPlatform != NULL) {
+			PLOGI.printf("Platform already created, ignoring repeated EOS_Platform_Create");
+			return;
+		}
+	}
+
 	typedef EOS_HPlatform (EOS_CALL*EOS_Platform_Create)(EOS_Platform_Options const*);
 	static auto eos_create_platform = reinterpret_cast<EOS_Platform_Create>(
 		eos_utils::get_eos_proc_addr("EOS_Platform_Create"));
@@ -47,6 +58,10 @@ void eos_platform::tick() {
 	{
 		std::lock_guard lock(platform_mutex);
 		platform = hPlatform;
+	}
+
+	if (platform == NULL) {
+		return;
 	}
 
 	eos_platform_tick(platform);
@@ -96,6 +111,11 @@ EOS_HAntiCheatClient eos_platform::get_anticheat_client_interface() {
 		platform = hPlatform;
 	}
 
+	if (platform == NULL) {
+		PLOGW.printf("EOS_Platform_GetAntiCheatClientInterface requested before platform creation");
+		return 0;
+	}
+
 	return eos_platform_get_anticheat_client_interface(platform);
 }
 
@@ -107,6 +127,13 @@ bool eos_platform::is_platform_created() {
 void eos_platform::wait_for_platform_created() {
 	std::unique_lock lock(platform_mutex);
 	platform_created_cv.wait(lock, []() {
+		return hPlatform != NULL;
+	});
+}
+
+bool eos_platform::wait_for_platform_created(std::chrono::milliseconds timeout) {
+	std::unique_lock lock(platform_mutex);
+	return platform_created_cv.wait_for(lock, timeout, []() {
 		return hPlatform != NULL;
 	});
 }

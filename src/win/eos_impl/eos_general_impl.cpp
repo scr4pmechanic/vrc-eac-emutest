@@ -1,4 +1,3 @@
-#include <atomic>
 #include <future>
 #include <mutex>
 
@@ -16,11 +15,6 @@ namespace {
 	int32_t last_initialize_api_version = 0;
 	nullable_string last_product_name;
 	nullable_string last_product_version;
-
-	// Nothing calls EOS_Shutdown, so the platform from the previous connection is still
-	// alive after a reconnect. Replaying Initialize against it just returns
-	// EOS_AlreadyInitialized, so skip the replay once it has gone through.
-	std::atomic<bool> eos_initialized = false;
 }
 
 EOS_DECLARE_FUNC(void)
@@ -29,10 +23,6 @@ dummy_func() {
 }
 
 void replay_eos_initialize_if_needed() {
-	if (eos_initialized.load()) {
-		return;
-	}
-
 	int32_t api_version = 0;
 	nullable_string product_name;
 	nullable_string product_version;
@@ -47,11 +37,19 @@ void replay_eos_initialize_if_needed() {
 		product_version = last_product_version;
 	}
 
+	auto* client = emulator_client::get_instance();
+	if (client == nullptr) {
+		return;
+	}
+
+	// Replayed on every connect. Re-initializing an already initialized SDK returns
+	// EOS_AlreadyInitialized, which eos::initialize logs and ignores, so this is safe
+	// and it covers the case where the first packet died with the previous transport.
 	auto packet = std::make_shared<initialize_eos_packet>();
 	packet->api_version = api_version;
 	packet->product_name = product_name;
 	packet->product_version = product_version;
-	emulator_client::get_instance()->send_packet(packet);
+	client->send_packet(packet);
 	PLOGI.printf("Replayed EOS_Initialize state");
 }
 
@@ -78,7 +76,6 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 	}
 	PLOGI.printf("EOS_Initialize handled");
 
-	eos_initialized.store(true);
 	return EOS_Success;
 }
 

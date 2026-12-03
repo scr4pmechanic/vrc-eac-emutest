@@ -1,5 +1,6 @@
 #include "login_handler.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <plog/Log.h>
@@ -71,9 +72,19 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	vlock<std::shared_ptr<login_response>> lock;
 	EOS_HConnect connect_interface = eos_platform::get_connect_interface();
 	if (connect_interface == 0) {
-		PLOGW.printf("Connect interface unavailable during login. Waiting for websocket reconnection and platform creation...");
-		websocket_server::wait_for_connection();
-		eos_platform::wait_for_platform_created();
+		// Login arrives over HTTP, but the platform is created over the websocket, so
+		// this can genuinely race the create_platform packet. Wait for it, but do not
+		// park the HTTP worker forever: VRChat gives up on the request and tears the
+		// whole session down if it hangs.
+		PLOGW.printf("Connect interface unavailable during login, waiting up to 10s for platform creation");
+		if (!eos_platform::wait_for_platform_created(std::chrono::seconds(10))) {
+			PLOGE.printf("Platform was still not created after 10s, failing the login");
+			auto response = std::make_shared<login_response>();
+			response->result_code = -1;
+			response->local_user_id = 0;
+			response->continuance_token = 0;
+			return response;
+		}
 		connect_interface = eos_platform::get_connect_interface();
 	}
 

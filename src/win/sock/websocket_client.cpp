@@ -31,13 +31,19 @@ void websocket_client::run(std::string const& server_address, int port) {
 	std::string wsAddress = std::format("ws://{}:{}", server_address, port);
 	PLOGI.printf("Connecting to the server: %s", wsAddress.c_str());
 
+	// connected is raised before on_connected() so nothing queues into a dead channel,
+	// and dropped the moment the transport goes away so the sender holds instead of
+	// discarding. EOS_Initialize opens this socket and returns immediately; the game
+	// calls EOS_Platform_Create microseconds later.
 	client.onopen = [this]() {
+		connected.store(true);
 		PLOGD.printf("Connection established!");
 		if (handler != nullptr) {
 			handler->on_connected();
 		}
 	};
-	client.onclose = []() {
+	client.onclose = [this]() {
+		connected.store(false);
 		PLOGD.printf("Connection closed");
 	};
 	client.onmessage = [&](const std::string& msg) {
