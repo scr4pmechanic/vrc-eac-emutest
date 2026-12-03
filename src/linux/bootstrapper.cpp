@@ -66,10 +66,6 @@ int bootstrapper::Dummy_WinMain() {
 		const auto now = std::chrono::steady_clock::now();
 		if (now - last_status >= std::chrono::seconds(30)) {
 			last_status = now;
-			PLOGI.printf("Status: connected=%d eos=%d platform=%d",
-				connected ? 1 : 0,
-				eos::is_eos_initialized() ? 1 : 0,
-				eos_platform::is_platform_created() ? 1 : 0);
 		}
 
 		Sleep(1000 / 30);  // emulate 30 fps

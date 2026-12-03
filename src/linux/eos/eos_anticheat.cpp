@@ -9,6 +9,14 @@ namespace {
 	// eos_general_types.h only carries the result codes this project uses.
 	// 0x7FFFFFFF is EOS_UnexpectedError in the SDK header.
 	constexpr EOS_EResult RESULT_UNEXPECTED_ERROR = static_cast<EOS_EResult>(0x7FFFFFFF);
+
+	// begin/end only ever run on the bootstrapper tick thread, so a plain bool is
+	// enough here.
+	bool session_active = false;
+}
+
+bool eos_anticheat::is_session_active() {
+	return session_active;
 }
 
 EOS_EResult eos_anticheat::begin_session(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_BeginSessionOptions const& options) {
@@ -31,7 +39,12 @@ EOS_EResult eos_anticheat::begin_session(EOS_HAntiCheatClient handle, EOS_AntiCh
 	// handler, so the world-switch recovery path can run this repeatedly.
 	anticheat_notification::ensure_message_to_server_bound(handle, EOS_ANTICHEATCLIENT_ADDNOTIFYMESSAGETOSERVER_API_LATEST);
 
-	return eos_anticheat_client_begin_session(handle, &options);
+	const auto result = eos_anticheat_client_begin_session(handle, &options);
+	if (result == EOS_Success) {
+		session_active = true;
+	}
+
+	return result;
 }
 
 EOS_EResult eos_anticheat::end_session(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_EndSessionOptions const& options) {
@@ -53,7 +66,12 @@ EOS_EResult eos_anticheat::end_session(EOS_HAntiCheatClient handle, EOS_AntiChea
 	// re-arms the bind for the next BeginSession.
 	anticheat_notification::clear_message_to_server_bound();
 
-	return eos_anticheat_client_end_session(handle, &options);
+	const auto result = eos_anticheat_client_end_session(handle, &options);
+	if (result == EOS_Success) {
+		session_active = false;
+	}
+
+	return result;
 }
 
 EOS_NotificationId eos_anticheat::add_notify_message_to_server(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_AddNotifyMessageToServerOptions const& options, void* client_data, EOS_AntiCheatClient_OnMessageToServerCallback notification_fn) {

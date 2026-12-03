@@ -4,16 +4,24 @@
 
 #include "eos_utils.h"
 
-void eos_connect::login(EOS_HConnect hConnect, EOS_Connect_LoginOptions const& options, void* data, const EOS_Connect_OnLoginCallback callback) {
-	typedef void(EOS_CALL * EOS_Connect_Login)(EOS_HConnect, EOS_Connect_LoginOptions const*, void*, EOS_Connect_OnLoginCallback);
+namespace {
+	// eos_general_types.h only carries the result codes this project uses.
+	// 0x7FFFFFFF is EOS_UnexpectedError in the SDK header.
+	constexpr EOS_EResult RESULT_UNEXPECTED_ERROR = static_cast<EOS_EResult>(0x7FFFFFFF);
+}
+
+EOS_EResult eos_connect::login(EOS_HConnect hConnect, EOS_Connect_LoginOptions const& options, void* data, const EOS_Connect_OnLoginCallback callback) {
+	typedef EOS_EResult(EOS_CALL * EOS_Connect_Login)(EOS_HConnect, EOS_Connect_LoginOptions const*, void*, EOS_Connect_OnLoginCallback);
 	static auto eos_connect_login = reinterpret_cast<EOS_Connect_Login>(
 		eos_utils::get_eos_proc_addr("EOS_Connect_Login"));
 	if (!eos_connect_login) {
 		PLOGF.printf("Could not resolve EOS_Connect_Login");
-		return;
+		return RESULT_UNEXPECTED_ERROR;
 	}
 
-	eos_connect_login(hConnect, &options, data, callback);
+	// Forwarded, not swallowed: on a non-success result EOS never invokes the
+	// callback, and the caller has to know that before it starts waiting.
+	return eos_connect_login(hConnect, &options, data, callback);
 }
 
 EOS_ELoginStatus eos_connect::get_login_status(EOS_HConnect hConnect, EOS_ProductUserId local_user_id) {

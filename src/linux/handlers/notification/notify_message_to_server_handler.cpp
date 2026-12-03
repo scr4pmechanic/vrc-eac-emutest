@@ -2,6 +2,7 @@
 
 #include <plog/Log.h>
 
+#include <string>
 #include <vector>
 
 #include "base64.hpp"
@@ -21,12 +22,13 @@ namespace anticheat_notification {
 	// reconnect stacks another subscription and every server message arrives N times.
 	bool message_to_server_bound = false;
 
-	EOS_CALL void on_message_to_server(const EOS_AntiCheatClient_OnMessageToServerCallbackInfo* data) {
+	EOS_DECLARE_FUNC(void) on_message_to_server(const EOS_AntiCheatClient_OnMessageToServerCallbackInfo* data) {
 		const char* bytes = static_cast<const char*>(data->MessageData);
 
 		auto packet = std::make_shared<notify_message_to_server_packet>();
 		packet->options.ApiVersion = bind_options.ApiVersion;
-		packet->base64_message_data = base64::encode_into<std::string>(bytes, bytes + data->MessageDataSizeBytes);
+		packet->base64_message_data = nullable_string(
+			base64::encode_into<std::string>(bytes, bytes + data->MessageDataSizeBytes));
 		packet->message_data_size = static_cast<int>(data->MessageDataSizeBytes);
 		websocket_server::send_packet(packet);
 	}
@@ -67,6 +69,9 @@ namespace anticheat_notification {
 		eos_anticheat::remove_notify_message_to_server(current_handle, message_to_server_notification_id);
 		message_to_server_notification_id = 0;
 		message_to_server_bound = false;
+		// Drop the interface too. It is only meaningful while a session is live, and
+		// holding it lets a late message target the session that just ended.
+		current_handle = 0;
 		PLOGD.printf("AntiCheatClient_AddNotifyMessageToServer unbound");
 	}
 }
@@ -76,6 +81,11 @@ void notify_message_to_server_handler::handle(std::shared_ptr<packet> packet) {
 	if (notify_message->require_bind) {
 		anticheat_notification::ensure_message_to_server_bound(
 			anticheat_notification::current_handle, notify_message->options.ApiVersion);
+		return;
+	}
+
+	if (anticheat_notification::current_handle == 0) {
+		PLOGD.printf("Dropping server message, no AntiCheat session");
 		return;
 	}
 

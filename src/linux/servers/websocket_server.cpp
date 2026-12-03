@@ -29,28 +29,23 @@ std::vector<std::shared_ptr<packet> > send_queued_packets, receive_queued_packet
 namespace {
 	// VRChat raised the accepted anticheat heartbeat floor from ~167 ms (6 Hz) to
 	// 250 ms (4 Hz). Messages arriving faster than the floor are read as an
-	// out-of-cadence client and dropped with "unusual client behavior", so
-	// outbound anticheat messages are held until the window opens. No other
-	// packet class is delayed.
+	// out-of-cadence client and dropped with "unusual client behavior", so a lone
+	// heartbeat is held until the window opens. No other packet class is delayed.
 	constexpr auto ANTICHEAT_MIN_INTERVAL = std::chrono::milliseconds(250);
 
-	// Safety net only: keeps a duplicated stream from making load time climb without
-	// bound. Stale heartbeats are worth less than prompt ones, so the oldest are
-	// dropped once the backlog exceeds this.
-	constexpr size_t MAX_DEFERRED_ANTICHEAT = 8;
+	// Safety net only. Bursts are flushed whole, so this should only ever catch a
+	// pathological stall.
+	constexpr size_t MAX_DEFERRED_ANTICHEAT = 64;
 
 	std::chrono::steady_clock::time_point last_anticheat_send;
 	bool has_sent_anticheat = false;
 
-	// Pacing is constant-state, so logging it per message buries everything else.
-	// One line when a burst starts, one when it drains, and a count for the drops.
-	bool in_defer_burst = false;
-	size_t burst_deferred = 0;
+	bool is_anticheat(const std::shared_ptr<packet>& packet) {
+		return std::dynamic_pointer_cast<notify_message_to_server_packet>(packet) != nullptr;
+	}
 
 	void reset_pacing_state() {
 		has_sent_anticheat = false;
-		in_defer_burst = false;
-		burst_deferred = 0;
 	}
 }
 
@@ -153,16 +148,22 @@ void websocket_server::performSend() {
 	const auto now = std::chrono::steady_clock::now();
 	std::vector<std::shared_ptr<packet> > deferred_packets;
 
-	for (auto& packet : send_queued_packets) {
-		if (std::dynamic_pointer_cast<notify_message_to_server_packet>(packet) != nullptr) {
-			if (has_sent_anticheat && now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
-				deferred_packets.push_back(packet);
-				++burst_deferred;
+	// Count first. EAC does not emit at 4 Hz: its handshake lands as one burst, and
+	// a burst has to go out whole or the peer sees a hole in the sequence and the
+	// challenge never validates. Only a lone trailing message is a heartbeat, and
+	// that is the only thing the 250 ms floor is actually about.
+	size_t pending_anticheat = 0;
+	for (const auto& queued : send_queued_packets) {
+		if (is_anticheat(queued)) {
+			++pending_anticheat;
+		}
+	}
+	const bool flush_burst = pending_anticheat > 1;
 
-				if (!in_defer_burst) {
-					in_defer_burst = true;
-					PLOGD.printf("Anticheat pacing: holding messages under the 250 ms floor");
-				}
+	for (auto& packet : send_queued_packets) {
+		if (is_anticheat(packet)) {
+			if (!flush_burst && has_sent_anticheat && now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
+				deferred_packets.push_back(packet);
 				continue;
 			}
 
@@ -179,11 +180,11 @@ void websocket_server::performSend() {
 	}
 
 	if (deferred_packets.size() > MAX_DEFERRED_ANTICHEAT) {
-		PLOGW.printf("Anticheat backlog over cap, dropping %d stale packet(s)",
-			static_cast<int>(deferred_packets.size() - MAX_DEFERRED_ANTICHEAT));
+		const size_t dropped = deferred_packets.size() - MAX_DEFERRED_ANTICHEAT;
+		PLOGW.printf("Anticheat backlog over cap, dropping %d stale packet(s)", static_cast<int>(dropped));
 		deferred_packets.erase(
 			deferred_packets.begin(),
-			deferred_packets.end() - MAX_DEFERRED_ANTICHEAT);
+			deferred_packets.begin() + dropped);
 	}
 
 	// Held packets keep their order and go out on the tick that opens the next window.
@@ -192,11 +193,6 @@ void websocket_server::performSend() {
 	send_queued_packets.clear();
 	if (!deferred_packets.empty()) {
 		send_queued_packets.swap(deferred_packets);
-	} else if (in_defer_burst) {
-		// Nothing left to hold, so the burst is over.
-		in_defer_burst = false;
-		PLOGD.printf("Anticheat pacing: burst drained after %d held message(s)", static_cast<int>(burst_deferred));
-		burst_deferred = 0;
 	}
 }
 
