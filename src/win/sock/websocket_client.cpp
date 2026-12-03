@@ -1,0 +1,68 @@
+#include "websocket_client.h"
+
+#include <format>
+#include <functional>
+
+#include "common/protocol/packet_codec.h"
+#include "plog/Log.h"
+
+void websocket_client::handle_receive(std::string const& msg) {
+	read_stream stream(msg.data(), msg.size());
+	auto packet = packet_codec::decode(stream);
+	if (packet == nullptr) {
+		PLOGF.printf("packet decoding failed");
+		return;
+	}
+
+	if (handler == nullptr) {
+		PLOGF.printf("Handler is not available!");
+		return;
+	}
+	auto handler_func = handler->get_handler_registry().try_get_handler(packet->get_id());
+	if (!handler_func.has_value()) {
+		PLOGF.printf("Invalid packet is going to be handled: %d", packet->get_id());
+		return;
+	}
+	handler_func.value()(packet);
+	stream.close();
+}
+
+void websocket_client::run(std::string const& server_address, int port) {
+	std::string wsAddress = std::format("ws://{}:{}", server_address, port);
+	PLOGI.printf("Connecting to the server: %s", wsAddress.c_str());
+
+	client.onopen = [this]() {
+		PLOGD.printf("Connection established!");
+		if (handler != nullptr) {
+			handler->on_connected();
+		}
+	};
+	client.onclose = []() {
+		PLOGD.printf("Connection closed");
+	};
+	client.onmessage = [&](const std::string& msg) {
+		handle_receive(msg);
+	};
+
+	// 3 s was a long time to sit with the anticheat transport down on a localhost
+	// socket. Keep the retry tight.
+	reconn_setting_t reconn;
+	reconn_setting_init(&reconn);
+	reconn.delay_policy = 0;
+	reconn.min_delay = 250;
+	client.setReconnect(&reconn);
+
+	// Keep the connection from going idle-stale. This libhv revision has no
+	// setPingTimeout on WebSocketClient, so the interval alone is used.
+	client.setPingInterval(15);
+
+	client.open(wsAddress.c_str());
+}
+
+void websocket_client::set_packet_handler(std::shared_ptr<packet_handler> handler) {
+	this->handler = handler;
+}
+
+hv::WebSocketClient& websocket_client::getWebsocketClient() {
+	return client;
+}
