@@ -1,61 +1,65 @@
 #pragma once
-#include "buffer.h"
 
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <vector>
+
 #include <plog/Log.h>
 
+#include "buffer.h"
 #include "nullable_string.h"
 
 class write_stream {
 public:
-    std::vector<char> buffer;
+	std::vector<char> buffer;
 
-    void write(const void* data, size_t size) {
-        for (size_t i = 0; i < size; i++) {
-            const char* at = static_cast<const char*>(data) + i;
-            buffer.push_back(*at);
-        }
-    }
+	void write(const void* data, const size_t size) {
+		if (data == nullptr || size == 0) {
+			return;
+		}
 
-    template <typename T>
-    void write_as(T val) {
-        write(&val, sizeof(val));
-    }
+		const auto* bytes = static_cast<const char*>(data);
+		buffer.insert(buffer.end(), bytes, bytes + size);
+	}
+
+	template <typename T>
+	void write_as(const T value) {
+		write(&value, sizeof(value));
+	}
 
 	void write_string(const nullable_string& string) {
-    	if (string == nullptr) {
-    		write_as<char>(0); // is valid
-    		return;
-    	}
+		if (string == nullptr) {
+			write_as<char>(0); // is valid
+			return;
+		}
 
-    	write_as<char>(1); // is valid
-    	short len = strlen(string.c_str());
-    	write_as<int>(len);
-    	if (len == 0) {
-    		return;
-    	}
+		write_as<char>(1); // is valid
 
-    	write(string.c_str(), string.length());
-    }
+		const size_t length = string.length();
+		// Parenthesised: Windows.h defines max() as a macro, which otherwise eats the
+		// ::max() and fails to parse.
+		if (length > static_cast<size_t>((std::numeric_limits<int32_t>::max)())) {
+			PLOGE.printf("string of %zu bytes exceeds the int32 length field", length);
+		}
+		// The length field is int32; the payload is written whole either way.
+		write_as<int32_t>(static_cast<int32_t>(length));
+		write(string.c_str(), length);
+	}
 
-    ::buffer as_buffer() const {
-        if (buffer.empty()) {
-            return {
-                nullptr,
-                0
-            };
-        }
+	[[nodiscard]] ::buffer as_buffer() const {
+		if (buffer.empty()) {
+			return {nullptr, 0};
+		}
 
-        void* copiedBuffer = malloc(buffer.size());
-        if (copiedBuffer == nullptr) {
-            PLOGF.printf("malloc failed");
-        }
+		void* copy = std::malloc(buffer.size());
+		if (copy == nullptr) {
+			PLOGF.printf("malloc failed");
+			return {nullptr, 0};
+		}
 
-        memcpy(copiedBuffer, buffer.data(), buffer.size());
-
-        return {
-            copiedBuffer,
-            buffer.size()
-        };
-    }
+		std::memcpy(copy, buffer.data(), buffer.size());
+		return {copy, buffer.size()};
+	}
 };

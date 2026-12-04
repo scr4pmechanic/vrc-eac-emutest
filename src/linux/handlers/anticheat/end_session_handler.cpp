@@ -1,5 +1,7 @@
 #include "end_session_handler.h"
 
+#include <plog/Log.h>
+
 #include "common/eos/eos_anticheat_types.h"
 #include "common/protocol/packets/end_session_packet.h"
 
@@ -7,9 +9,9 @@
 #include "../../eos/eos_platform.h"
 #include "../../servers/websocket_server.h"
 
-void end_session_handler::handle(std::shared_ptr<packet> packet) {
-	auto anticheat_interface = eos_platform::get_anticheat_client_interface();
-	if (anticheat_interface == NULL) {
+void end_session_handler::handle(std::shared_ptr<packet>) {
+	const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
+	if (anticheat_interface == 0) {
 		PLOGF.printf("Could not retrieve anticheat client interface");
 		return;
 	}
@@ -17,7 +19,7 @@ void end_session_handler::handle(std::shared_ptr<packet> packet) {
 	EOS_AntiCheatClient_EndSessionOptions options{};
 	options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
 
-	auto result = eos_anticheat::end_session(anticheat_interface, options);
+	const auto result = eos_anticheat::end_session(anticheat_interface, options);
 	if (result == EOS_Success) {
 		PLOGI.printf("AntiCheat session successfully ended");
 	} else if (result == EOS_NotConfigured) {

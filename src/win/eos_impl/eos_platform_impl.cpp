@@ -1,12 +1,30 @@
+#include <memory>
+#include <mutex>
+
+#include <plog/Log.h>
+
 #include "../emulator_client.h"
 #include "common/eos/eos_api.h"
 #include "common/eos/eos_platform_types.h"
 #include "common/protocol/packets/create_platform_packet.h"
 #include "eos_platform_impl.h"
 
-#include <mutex>
-
 namespace {
+	// Handles are opaque integers the game only ever passes back to us, so fixed
+	// non-null identities are enough. 0 is the SDK's "no interface", so none may be 0.
+	// static_cast, not reinterpret_cast: these are integer typedefs, not pointers.
+	EOS_HPlatform platform_handle() {
+		return static_cast<EOS_HPlatform>(0x28B857C4A60);
+	}
+
+	EOS_HConnect connect_handle() {
+		return static_cast<EOS_HConnect>(0x30A129C4A60);
+	}
+
+	EOS_HAntiCheatClient anticheat_handle() {
+		return static_cast<EOS_HAntiCheatClient>(0x12B139C4A40);
+	}
+
 	std::mutex platform_state_mutex;
 	bool has_platform_state = false;
 	create_platform_packet last_platform_packet;
@@ -38,6 +56,11 @@ void replay_platform_create_if_needed() {
 
 EOS_DECLARE_FUNC(EOS_HPlatform)
 DummyEOS_Platform_Create(EOS_Platform_Options* options) {
+	if (options == nullptr) {
+		PLOGE.printf("EOS_Platform_Create called without options");
+		return 0;
+	}
+
 	auto packet = std::make_shared<create_platform_packet>();
 	packet->api_version = options->ApiVersion;
 	packet->product_id = nullable_string(options->ProductId);
@@ -67,7 +90,7 @@ DummyEOS_Platform_Create(EOS_Platform_Options* options) {
 	auto* client = emulator_client::get_instance();
 	if (client == nullptr) {
 		PLOGF.printf("EOS_Platform_Create called before EOS_Initialize");
-		return 0x28B857C4A60;
+		return 0;
 	}
 	client->send_packet(packet);
 
@@ -76,21 +99,21 @@ DummyEOS_Platform_Create(EOS_Platform_Options* options) {
 		has_platform_state = true;
 		last_platform_packet = *packet;
 	}
-	return 0x28B857C4A60;
+	return platform_handle();
 }
 
 EOS_DECLARE_FUNC(void)
-DummyEOS_Platform_Tick(EOS_HPlatform handle) {
+DummyEOS_Platform_Tick(EOS_HPlatform) {
 }
 
 EOS_DECLARE_FUNC(EOS_HConnect)
-DummyEOS_Platform_GetConnectInterface(EOS_HPlatform handle) {
+DummyEOS_Platform_GetConnectInterface(EOS_HPlatform) {
 	PLOG_INFO.printf("EOS_Platform_GetConnectInterface called");
-	return 0x30A129C4A60;
+	return connect_handle();
 }
 
 EOS_DECLARE_FUNC(EOS_HAntiCheatClient)
-DummyEOS_Platform_GetAntiCheatClientInterface(EOS_HPlatform handle) {
+DummyEOS_Platform_GetAntiCheatClientInterface(EOS_HPlatform) {
 	PLOG_INFO.printf("EOS_Platform_GetAntiCheatClientInterface called");
-	return 0x12B139C4A40;
+	return anticheat_handle();
 }

@@ -20,5 +20,5 @@ public:
 
 	static std::optional<std::string> read_file(const std::string& path);
 
-	static void write_file(const std::string& path, const std::string& content);
+	static bool write_file(const std::string& path, const std::string& content);
 };

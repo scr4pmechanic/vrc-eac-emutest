@@ -3,6 +3,7 @@ project(EOSEmulator)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Keep absolute build paths out of the binaries.
 #
@@ -45,10 +46,18 @@ endfunction()
 eosemulator_trim_source_paths()
 
 add_subdirectory(dependencies)
+
+# Both targets link MinHook and both need these include roots, so they stay global
+# rather than being repeated per target. Moving them to target_include_directories
+# on one target alone left the other with no include path at all.
 link_libraries(minhook)
 include_directories(${plog_SOURCE_DIR}/include)
+include_directories(includes)
+include_directories(src)
 
-file(GLOB_RECURSE includes_deps
+# CONFIGURE_DEPENDS so adding a file re-runs the glob instead of needing a
+# manual reconfigure.
+file(GLOB_RECURSE includes_deps CONFIGURE_DEPENDS
         "includes/*.hpp"
         "includes/*.h"
 
@@ -56,8 +65,6 @@ file(GLOB_RECURSE includes_deps
         "src/common/*.hpp"
         "src/common/*.h"
 )
-include_directories(includes)
-include_directories(src)
 
 add_subdirectory(src/win)
 add_subdirectory(src/linux)

@@ -1,56 +1,45 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 
 class nullable_string {
 	std::string str;
-	bool is_null = false;
+	bool null_state = false;
+
 public:
-
 	nullable_string() {
-		is_null = true;
+		null_state = true;
 	}
 
-	explicit nullable_string(const char* str) {
-		if (str == nullptr) {
-			is_null = true;
+	explicit nullable_string(const char* value) {
+		if (value == nullptr) {
+			null_state = true;
 			return;
 		}
-
-		this->str = std::string(str);
+		str = value;
 	}
 
-	explicit nullable_string(char* str) {
-		if (str == nullptr) {
-			is_null = true;
-			return;
-		}
+	explicit nullable_string(std::string value) : str(std::move(value)) {}
 
-		this->str = std::string(str);
-	}
-
-	explicit nullable_string(std::string str) {
-		this->str = std::move(str);
+	[[nodiscard]] bool is_null() const {
+		return null_state;
 	}
 
 	[[nodiscard]] const char* c_str() const {
-		if (is_null) {
-			return nullptr;
-		}
-
-		return str.c_str();
+		return null_state ? nullptr : str.c_str();
 	}
 
 	[[nodiscard]] size_t length() const {
 		return str.length();
 	}
 
-	bool operator==(void* a) const {
-		return a == nullptr && is_null;
+	bool operator==(std::nullptr_t) const {
+		return null_state;
 	}
 
-	bool operator==(uintptr_t a) const {
-		return a == NULL && is_null;
+	bool operator!=(std::nullptr_t) const {
+		return !null_state;
 	}
 };

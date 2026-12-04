@@ -20,7 +20,7 @@ bool eos_anticheat::is_session_active() {
 }
 
 EOS_EResult eos_anticheat::begin_session(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_BeginSessionOptions const& options) {
-	typedef EOS_EResult (EOS_CALL*EOS_AntiCheatClient_BeginSession)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_BeginSessionOptions*);
+	using EOS_AntiCheatClient_BeginSession = EOS_EResult(EOS_CALL*)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_BeginSessionOptions*);
 	static auto eos_anticheat_client_begin_session = reinterpret_cast<EOS_AntiCheatClient_BeginSession>(
 		eos_utils::get_eos_proc_addr("EOS_AntiCheatClient_BeginSession"));
 	if (!eos_anticheat_client_begin_session) {
@@ -48,7 +48,7 @@ EOS_EResult eos_anticheat::begin_session(EOS_HAntiCheatClient handle, EOS_AntiCh
 }
 
 EOS_EResult eos_anticheat::end_session(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_EndSessionOptions const& options) {
-	typedef EOS_EResult (EOS_CALL*EOS_AntiCheatClient_EndSession)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_EndSessionOptions*);
+	using EOS_AntiCheatClient_EndSession = EOS_EResult(EOS_CALL*)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_EndSessionOptions*);
 	static auto eos_anticheat_client_end_session = reinterpret_cast<EOS_AntiCheatClient_EndSession>(
 		eos_utils::get_eos_proc_addr("EOS_AntiCheatClient_EndSession"));
 	if (!eos_anticheat_client_end_session) {
@@ -76,7 +76,7 @@ EOS_EResult eos_anticheat::end_session(EOS_HAntiCheatClient handle, EOS_AntiChea
 }
 
 EOS_NotificationId eos_anticheat::add_notify_message_to_server(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_AddNotifyMessageToServerOptions const& options, void* client_data, EOS_AntiCheatClient_OnMessageToServerCallback notification_fn) {
-	typedef EOS_NotificationId (EOS_CALL*EOS_AntiCheatClient_AddNotifyMessageToServer)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_AddNotifyMessageToServerOptions*, void*, EOS_AntiCheatClient_OnMessageToServerCallback);
+	using EOS_AntiCheatClient_AddNotifyMessageToServer = EOS_NotificationId(EOS_CALL*)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_AddNotifyMessageToServerOptions*, void*, EOS_AntiCheatClient_OnMessageToServerCallback);
 	static auto eos_anticheat_client_add_notify_message_to_server = reinterpret_cast<EOS_AntiCheatClient_AddNotifyMessageToServer>(
 		eos_utils::get_eos_proc_addr("EOS_AntiCheatClient_AddNotifyMessageToServer"));
 	if (!eos_anticheat_client_add_notify_message_to_server) {
@@ -88,19 +88,20 @@ EOS_NotificationId eos_anticheat::add_notify_message_to_server(EOS_HAntiCheatCli
 }
 
 EOS_EResult eos_anticheat::remove_notify_message_to_server(EOS_HAntiCheatClient handle, EOS_NotificationId id) {
-	typedef EOS_EResult (EOS_CALL*EOS_AntiCheatClient_RemoveNotifyMessageToServer)(EOS_HAntiCheatClient, EOS_NotificationId);
+	using EOS_AntiCheatClient_RemoveNotifyMessageToServer = EOS_EResult(EOS_CALL*)(EOS_HAntiCheatClient, EOS_NotificationId);
 	static auto eos_anticheat_client_remove_notify_message_to_server = reinterpret_cast<EOS_AntiCheatClient_RemoveNotifyMessageToServer>(
 		eos_utils::get_eos_proc_addr("EOS_AntiCheatClient_RemoveNotifyMessageToServer"));
 	if (!eos_anticheat_client_remove_notify_message_to_server) {
 		PLOGF.printf("Could not resolve EOS_AntiCheatClient_RemoveNotifyMessageToServer");
-		return 0;
+		// Was returning 0, which reads as EOS_Success from a call that never ran.
+		return RESULT_UNEXPECTED_ERROR;
 	}
 
 	return eos_anticheat_client_remove_notify_message_to_server(handle, id);
 }
 
 void eos_anticheat::receive_message_from_server(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_ReceiveMessageFromServerOptions const& options) {
-	typedef void (EOS_CALL*EOS_AntiCheatClient_ReceiveMessageFromServer)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_ReceiveMessageFromServerOptions*);
+	using EOS_AntiCheatClient_ReceiveMessageFromServer = void(EOS_CALL*)(EOS_HAntiCheatClient, const EOS_AntiCheatClient_ReceiveMessageFromServerOptions*);
 	static auto eos_anticheat_client_receive_message_from_server = reinterpret_cast<EOS_AntiCheatClient_ReceiveMessageFromServer>(
 		eos_utils::get_eos_proc_addr("EOS_AntiCheatClient_ReceiveMessageFromServer"));
 	if (!eos_anticheat_client_receive_message_from_server) {

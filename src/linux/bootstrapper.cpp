@@ -27,6 +27,9 @@ namespace {
 	// a stuck loop instead of guessing at a sleep.
 	std::atomic<bool> stopped = false;
 
+	// 30 fps. Integer division truncates 33.33 to 33, which is the frame the loop wants.
+	constexpr DWORD FRAME_MS = 1000 / 30;
+
 	// Falling edge only. The game's EAC client keeps its session across a transport
 	// drop, so the session must NOT be ended here: ending the SDK half leaves the two
 	// halves on different session keys, the challenge chain dies a few seconds later,
@@ -96,7 +99,7 @@ int bootstrapper::Dummy_WinMain() {
 			log_status(connected);
 		}
 
-		Sleep(1000 / 30);  // emulate 30 fps
+		Sleep(FRAME_MS);  // emulate 30 fps
 
 		if (connected) {
 			websocket_server::tick();
@@ -120,7 +123,11 @@ int bootstrapper::Dummy_WinMain() {
 }
 
 void bootstrapper::hook_winmain() {
-	MH_Initialize();
+	const auto init_result = MH_Initialize();
+	if (init_result != MH_OK) {
+		PLOGF.printf("MH_Initialize failed: %d", static_cast<int>(init_result));
+		return;
+	}
 
 	const HMODULE unity_player = GetModuleHandleA("UnityPlayer.dll");
 	if (unity_player == nullptr) {

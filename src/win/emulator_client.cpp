@@ -1,6 +1,9 @@
 #include "emulator_client.h"
 
+#include <format>
 #include <memory>
+
+#include <plog/Log.h>
 
 #include "common/api/session_factory.h"
 #include "handler/handlers/client_packet_handler.h"
@@ -8,7 +11,7 @@
 #include "hv/requests.h"
 #include "sock/packet_sender.h"
 
-emulator_client::emulator_client(std::string address, int http_port) : address(address), http_port(http_port), client() {
+emulator_client::emulator_client(std::string address, int http_port) : address(std::move(address)), http_port(http_port), client() {
 	instance = this;
 }
 
@@ -27,7 +30,7 @@ void emulator_client::send_packet(std::shared_ptr<packet> packet) {
 		PLOGW.printf("Packet dropped, transport not started: name=%s", packet->get_name().c_str());
 		return;
 	}
-	sender->send_packet(packet);
+	sender->send_packet(std::move(packet));
 }
 
 emulator_client* emulator_client::get_instance() {
@@ -47,14 +50,30 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 		PLOGE.printf("[HTTP] The server has returned an error: %d", res->status_code);
 		return nullptr;
 	}
-	nlohmann::json json = nlohmann::json::parse(res->body);
-	// The full body is only interesting while tracing a specific call.
-	PLOGD.printf("[HTTP] Response received: %s", json.dump().c_str());
-	auto response = session_factory::create_response(json["id"]);
-	if (response == nullptr) {
-		PLOGF.printf("Invalid request id: %d", (unsigned char)json["id"]);
+
+	nlohmann::json json;
+	try {
+		json = nlohmann::json::parse(res->body);
+	} catch (const std::exception& error) {
+		PLOGE.printf("[HTTP] Response is not valid JSON: %s", error.what());
 		return nullptr;
 	}
+
+	if (!json.is_object() || !json.contains("id")) {
+		PLOGE.printf("[HTTP] Response has no id");
+		return nullptr;
+	}
+
+	// The full body is only interesting while tracing a specific call.
+	PLOGD.printf("[HTTP] Response received: %s", json.dump().c_str());
+
+	const auto response_id = json["id"].get<int>();
+	auto response = session_factory::create_response(static_cast<unsigned char>(response_id));
+	if (response == nullptr) {
+		PLOGF.printf("Invalid request id: %d", response_id);
+		return nullptr;
+	}
+
 	response->deserialize(json);
 	return response;
 }

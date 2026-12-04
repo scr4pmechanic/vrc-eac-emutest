@@ -1,79 +1,83 @@
 #pragma once
+
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
 #include <plog/Log.h>
 
 #include "nullable_string.h"
 
+// Decoder for one frame. Owns a private copy, so the transport buffer can be
+// released immediately, and clamps every read so a truncated frame yields zero
+// values instead of reading past the copy.
 class read_stream {
 public:
-    void* data;
-    size_t size;
-    int position;
+	read_stream(const void* data, const size_t size) : buffer(size) {
+		if (data != nullptr && size > 0) {
+			std::memcpy(buffer.data(), data, size);
+		}
+		ok_ = data != nullptr;
+	}
 
-    read_stream(const void* data, const size_t size) {
-        this->data = malloc(size);
-        if (this->data == nullptr) {
-            PLOGF.printf("malloc failed");
-            return;
-        }
-        memcpy(this->data, data, size);
+	[[nodiscard]] bool ok() const {
+		return ok_;
+	}
 
-        this->size = size;
-        this->position = 0;
-    };
+	[[nodiscard]] size_t bytes_remaining() const {
+		return position < buffer.size() ? buffer.size() - position : 0;
+	}
 
-    [[nodiscard]] size_t bytes_remaining() const {
-        return this->size - this->position;
-    }
+	char* read(const size_t size) {
+		const size_t remaining = bytes_remaining();
+		if (size > remaining) {
+			PLOGE.printf("read of %zu bytes overshoots the frame by %zu", size, size - remaining);
+			position = buffer.size();
+			return nullptr;
+		}
 
-    char* read(int rsize) {
-        char* ret = static_cast<char*>(data) + position;
-        position += rsize;
-    	if (bytes_remaining() < 0) { // avoid reading invalid memory
-    		PLOGF.printf("read position is oversized");
-    		return nullptr;
-    	}
+		char* at = reinterpret_cast<char*>(buffer.data()) + position;
+		position += size;
+		return at;
+	}
 
-        return ret;
-    }
-
-    template <typename T>
-    T read_as() {
-        auto* val = reinterpret_cast<T*>(read(sizeof(T)));
-        return *val;
-    }
+	template <typename T>
+	T read_as() {
+		const auto* at = reinterpret_cast<const T*>(read(sizeof(T)));
+		if (at == nullptr) {
+			return T{};
+		}
+		return *at;
+	}
 
 	[[nodiscard]] nullable_string read_string() {
-		auto is_valid = read_as<char>();
-    	if (!is_valid) {
-    		return {};
-    	}
+		// The wire format is a validity byte, an int32 length, then the bytes.
+		if (read_as<char>() == 0) {
+			return {};
+		}
 
-		auto length = read_as<int>();
-    	if (length <= 0) {
-    		return nullable_string("");
-    	}
-    	void* start = read(length);
+		const int32_t length = read_as<int32_t>();
+		if (length <= 0) {
+			return nullable_string(std::string{});
+		}
 
-    	void* temp = malloc(length + 1 /*NULL byte for end of string*/);
-    	memset(temp, 0, length + 1);
-    	if (temp == nullptr) {
-    		PLOGF.printf("malloc failed");
-    		return {};
-    	}
-    	memcpy(temp, start, length);
-    	std::string result = std::string(static_cast<char*>(temp));
+		if (static_cast<size_t>(length) > bytes_remaining()) {
+			PLOGE.printf("string of %d bytes overshoots the frame", length);
+			position = buffer.size();
+			return {};
+		}
 
-    	free(temp);
+		const auto* at = reinterpret_cast<const char*>(read(static_cast<size_t>(length)));
+		return nullable_string(std::string(at, static_cast<size_t>(length)));
+	}
 
-    	return nullable_string(result);
-    }
+	// Kept for source compatibility. Storage is a vector now, so this is a no-op
+	// and a double close is harmless.
+	void close() const {}
 
-    void close() const {
-        if (this->data == nullptr || this->size < 1) {
-            PLOGF.printf("invalid data detected at close");
-            return;
-        }
-
-        free(this->data);
-    }
+private:
+	std::vector<uint8_t> buffer;
+	size_t position = 0;
+	bool ok_ = false;
 };

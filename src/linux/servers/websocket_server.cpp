@@ -1,21 +1,22 @@
 #include "websocket_server.h"
 
-#include <common/constants.h>
-#include <common/protocol/packet_codec.h>
-#include <common/protocol/packets/notify_message_to_server_packet.h>
-#include <hv/WebSocketServer.h>
-#include <plog/Log.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <format>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include <common/constants.h>
+#include <common/protocol/packet_codec.h>
+#include <common/protocol/packets/notify_message_to_server_packet.h>
+#include <hv/WebSocketServer.h>
+#include <plog/Log.h>
 
 #include "../eos/eos_anticheat.h"
 #include "../handlers/handler_registry.h"
@@ -61,23 +62,34 @@ namespace {
 	constexpr int LISTEN_RETRY_COUNT = 30;
 	constexpr auto LISTEN_RETRY_DELAY = std::chrono::seconds(1);
 
-	std::chrono::steady_clock::time_point last_anticheat_send;
-	std::chrono::steady_clock::time_point last_anticheat_activity;
-	bool has_sent_anticheat = false;
-	bool anticheat_quiet = false;
+	// Every field is guarded by send_mutex. They were separate globals before, and
+	// the liveness watch read them without the lock while the send path wrote them.
+	struct pacing_state {
+		std::chrono::steady_clock::time_point last_send{};
+		std::chrono::steady_clock::time_point last_activity = std::chrono::steady_clock::now();
+		bool has_sent = false;
+		bool quiet = false;
+
+		void reset() {
+			has_sent = false;
+			last_activity = std::chrono::steady_clock::now();
+			quiet = false;
+		}
+
+		void note_activity() {
+			last_activity = std::chrono::steady_clock::now();
+		}
+	};
+
+	pacing_state pacing;
 
 	bool is_anticheat(const std::shared_ptr<packet>& packet) {
 		return std::dynamic_pointer_cast<notify_message_to_server_packet>(packet) != nullptr;
 	}
 
-	void reset_pacing_state() {
-		has_sent_anticheat = false;
-		last_anticheat_activity = std::chrono::steady_clock::now();
-		anticheat_quiet = false;
-	}
-
-	void note_anticheat_activity() {
-		last_anticheat_activity = std::chrono::steady_clock::now();
+	bool verbose_enabled() {
+		const auto* logger = plog::get();
+		return logger != nullptr && logger->getMaxSeverity() >= plog::verbose;
 	}
 
 	void on_open(const WebSocketChannelPtr& channel, const HttpRequestPtr&) {
@@ -94,7 +106,7 @@ namespace {
 		// would report the entire disconnected span.
 		{
 			std::lock_guard lock(send_mutex);
-			reset_pacing_state();
+			pacing.reset();
 		}
 
 		connection_cv.notify_all();
@@ -105,9 +117,7 @@ namespace {
 		const int status = static_cast<int>(channel->status.load());
 
 		std::lock_guard channels_lock(channels_mutex);
-		channels.erase(std::remove_if(channels.begin(), channels.end(), [&](const WebSocketChannelPtr& current) {
-			return current == channel;
-		}), channels.end());
+		channels.erase(std::remove(channels.begin(), channels.end(), channel), channels.end());
 
 		if (!channels.empty()) {
 			PLOGD.printf("Connection closed (status=%d), %zu still open", status, channels.size());
@@ -119,7 +129,7 @@ namespace {
 		{
 			std::lock_guard lock(send_mutex);
 			send_queued_packets.clear();
-			reset_pacing_state();
+			pacing.reset();
 		}
 		{
 			std::lock_guard lock(receive_mutex);
@@ -134,10 +144,9 @@ namespace {
 		// An exception escaping here unwinds through hv's event loop. Decode in a guard
 		// so a single malformed frame cannot take the connection with it.
 		std::shared_ptr<packet> decoded;
+		read_stream stream(message.data(), message.size());
 		try {
-			read_stream stream(message.data(), message.size());
 			decoded = packet_codec::decode(stream);
-			stream.close();
 		} catch (const std::exception& e) {
 			PLOGE.printf("Packet decode threw: %s", e.what());
 			return;
@@ -155,23 +164,26 @@ namespace {
 
 void websocket_server::watch_anticheat_liveness() {
 	if (!has_active_connection.load() || !eos_anticheat::is_session_active()) {
-		anticheat_quiet = false;
+		std::lock_guard lock(send_mutex);
+		pacing.quiet = false;
 		return;
 	}
 
-	const auto quiet_for = std::chrono::steady_clock::now() - last_anticheat_activity;
+	std::lock_guard lock(send_mutex);
+
+	const auto quiet_for = std::chrono::steady_clock::now() - pacing.last_activity;
 
 	if (quiet_for > ANTICHEAT_QUIET_WARN) {
-		if (!anticheat_quiet) {
-			anticheat_quiet = true;
+		if (!pacing.quiet) {
+			pacing.quiet = true;
 			PLOGW.printf("No AntiCheat traffic for %lld ms while a session is live",
 				static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(quiet_for).count()));
 		}
 		return;
 	}
 
-	if (anticheat_quiet) {
-		anticheat_quiet = false;
+	if (pacing.quiet) {
+		pacing.quiet = false;
 		PLOGD.printf("AntiCheat traffic resumed");
 	}
 }
@@ -180,7 +192,7 @@ void websocket_server::note_session_boundary() {
 	// Guarded by send_mutex because it mutates the pacing state that performSend owns.
 	// Handlers run from performReceive, which never holds it.
 	std::lock_guard lock(send_mutex);
-	reset_pacing_state();
+	pacing.reset();
 }
 
 void websocket_server::shutdown() {
@@ -202,7 +214,7 @@ void websocket_server::shutdown() {
 	{
 		std::lock_guard lock(send_mutex);
 		send_queued_packets.clear();
-		reset_pacing_state();
+		pacing.reset();
 	}
 	{
 		std::lock_guard lock(receive_mutex);
@@ -337,7 +349,7 @@ void websocket_server::performSend() {
 		}
 
 		const bool anticheat = is_anticheat(packet);
-		if (anticheat && !flush_burst && has_sent_anticheat && now - last_anticheat_send < ANTICHEAT_MIN_INTERVAL) {
+		if (anticheat && !flush_burst && pacing.has_sent && now - pacing.last_send < ANTICHEAT_MIN_INTERVAL) {
 			deferred_packets.push_back(packet);
 			continue;
 		}
@@ -363,9 +375,9 @@ void websocket_server::performSend() {
 		++sent_counts[packet->get_id()];
 
 		if (anticheat) {
-			last_anticheat_send = now;
-			has_sent_anticheat = true;
-			note_anticheat_activity();
+			pacing.last_send = now;
+			pacing.has_sent = true;
+			pacing.note_activity();
 		}
 	}
 
@@ -375,7 +387,8 @@ void websocket_server::performSend() {
 		deferred_packets.erase(deferred_packets.begin(), deferred_packets.begin() + dropped);
 	}
 
-	if (!sent_counts.empty()) {
+	// Building the detail string on every tick was pure waste at the default level.
+	if (!sent_counts.empty() && verbose_enabled()) {
 		std::string detail;
 		for (const auto& [id, count] : sent_counts) {
 			detail += std::format(" id{}x{}", id, count);
@@ -408,7 +421,8 @@ void websocket_server::performReceive() {
 
 	for (const auto& packet : pending_packets) {
 		if (is_anticheat(packet)) {
-			note_anticheat_activity();
+			std::lock_guard lock(send_mutex);
+			pacing.note_activity();
 		}
 
 		const auto handler = handler_registry::get_handler_by_id(packet->get_id());

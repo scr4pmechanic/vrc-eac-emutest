@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -211,6 +212,9 @@ namespace {
 		void write(const plog::Record& record) override {
 			const std::wstring line = prefix(record.getFunc()) + plog::util::toWide(record.getMessage()) + L"\n";
 			const auto utf8 = to_utf8(line);
+			if (utf8.empty()) {
+				return;
+			}
 
 			plog::util::MutexLock lock(m_mutex);
 			if (!ensure()) {
@@ -345,19 +349,22 @@ void utils::sleep(unsigned int ms) {
 }
 
 std::optional<std::string> utils::read_file(const std::string& path) {
-	std::ifstream stream = std::ifstream(path);
+	std::ifstream stream(path, std::ios::binary);
 	if (!stream) {
-		stream.close();
 		return std::nullopt;
 	}
 
-	std::string content = std::string(std::istreambuf_iterator(stream), std::istreambuf_iterator<char>());
-	stream.close();
+	const std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 	return std::optional{content};
 }
 
-void utils::write_file(const std::string& path, const std::string& content) {
-	std::ofstream stream = std::ofstream(path);
-	stream << content;
-	stream.close();
+bool utils::write_file(const std::string& path, const std::string& content) {
+	std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+	if (!stream) {
+		return false;
+	}
+
+	stream.write(content.data(), static_cast<std::streamsize>(content.size()));
+	stream.flush();
+	return static_cast<bool>(stream);
 }

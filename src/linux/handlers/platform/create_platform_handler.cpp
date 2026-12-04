@@ -1,11 +1,18 @@
 #include "create_platform_handler.h"
 
-#include "../../eos/eos_platform.h"
+#include <plog/Log.h>
+
 #include "common/eos/eos_platform_types.h"
 #include "common/protocol/packets/create_platform_packet.h"
 
+#include "../../eos/eos_platform.h"
+
 void create_platform_handler::handle(std::shared_ptr<packet> packet) {
 	auto create_platform = std::static_pointer_cast<create_platform_packet>(packet);
+	if (create_platform == nullptr) {
+		PLOGE.printf("Empty create-platform packet");
+		return;
+	}
 
 	EOS_Platform_Options options{};
 	options.ApiVersion = create_platform->api_version;

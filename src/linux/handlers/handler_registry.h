@@ -1,22 +1,28 @@
 #pragma once
 
+#include <cstdint>
 #include <unordered_map>
 
+#include <plog/Log.h>
+
+#include "anticheat/begin_session_handler.h"
+#include "anticheat/end_session_handler.h"
 #include "anticheat/receive_message_handler.h"
 #include "common/handshake_packet_handler.h"
 #include "common/initialize_eos_handler.h"
-#include "notification/notify_message_to_server_handler.h"
-#include "anticheat/begin_session_handler.h"
-#include "anticheat/end_session_handler.h"
-#include "platform/create_platform_handler.h"
 #include "common/protocol/packet.h"
+#include "notification/notify_message_to_server_handler.h"
+#include "platform/create_platform_handler.h"
 
 class handler_registry {
 public:
-	typedef void(*HandlerFuncPtr)(std::shared_ptr<packet>);
-	static inline std::unordered_map<int, HandlerFuncPtr> handlers;
+	using HandlerFuncPtr = void (*)(std::shared_ptr<packet>);
+
+	static inline std::unordered_map<uint8_t, HandlerFuncPtr> handlers;
 
 	static void init() {
+		handlers.reserve(8);
+
 		handlers[HANDSHAKE_PACKET_ID] = handshake_packet_handler::handle;
 		handlers[CREATE_PLATFORM_PACKET_ID] = create_platform_handler::handle;
 		handlers[INITIALIZE_EOS_PACKET_ID] = initialize_eos_handler::handle;
@@ -25,15 +31,18 @@ public:
 		handlers[RECEIVE_MESSAGE_PACKET_ID] = receive_message_handler::handle;
 		handlers[END_SESSION_PACKET_ID] = end_session_handler::handle;
 
-		PLOGD.printf("Collected %d handlers", handlers.size());
+		PLOGD.printf("Collected %zu handlers", handlers.size());
 	}
 
-	static HandlerFuncPtr get_handler_by_id(unsigned char packet_id) {
-		if (!handlers.contains(packet_id)) {
-			PLOGE.printf("Invalid handler id specified: %d", packet_id);
+	// Verbose rather than error: an unknown id is normal while the protocol is
+	// ahead of the emulator, and the caller already has the id in the log line.
+	static HandlerFuncPtr get_handler_by_id(const uint8_t packet_id) {
+		const auto found = handlers.find(packet_id);
+		if (found == handlers.end()) {
+			PLOGV.printf("No handler for packet id %d", static_cast<int>(packet_id));
 			return nullptr;
 		}
 
-		return handlers[packet_id];
+		return found->second;
 	}
 };

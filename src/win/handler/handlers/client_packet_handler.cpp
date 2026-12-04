@@ -1,20 +1,22 @@
 #include "client_packet_handler.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
+
+#include <plog/Log.h>
 
 #include "base64.hpp"
 #include "common/protocol/packet_id.h"
 #include "common/protocol/packets/handshake_packet.h"
 #include "common/protocol/packets/notify_message_to_server_packet.h"
-#include "plog/Log.h"
 #include "win/emulator_client.h"
-#include "win/eos_impl/eos_general_impl.h"
 #include "win/eos_impl/eos_anticheat_impl.h"
+#include "win/eos_impl/eos_general_impl.h"
 #include "win/eos_impl/eos_platform_impl.h"
 #include "win/sock/packet_sender.h"
 
-client_packet_handler::client_packet_handler(std::weak_ptr<packet_sender> sender) : sender(sender) {
+client_packet_handler::client_packet_handler(std::weak_ptr<packet_sender> sender) : sender(std::move(sender)) {
 	registry.register_handler(HANDSHAKE_PACKET_ID, std::bind(&client_packet_handler::handle_handshake, this, std::placeholders::_1));
 	registry.register_handler(NOTIFY_MESSAGE_TO_SERVER_PACKET_ID, std::bind(&client_packet_handler::handle_notify_msg_to_server, this, std::placeholders::_1));
 }
@@ -48,11 +50,11 @@ void client_packet_handler::add_notify_message_to_server(notify_message_to_serve
 		});
 
 	if (existing != notify_message_to_server_callbacks.end()) {
-		*existing = callback;
+		*existing = std::move(callback);
 		return;
 	}
 
-	notify_message_to_server_callbacks.push_back(callback);
+	notify_message_to_server_callbacks.push_back(std::move(callback));
 }
 
 void client_packet_handler::replay_notify_message_to_server_bindings() {
@@ -82,14 +84,24 @@ void client_packet_handler::replay_notify_message_to_server_bindings() {
 }
 
 void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {
-	PLOGD.printf("Session successfully created: timestamp=%lld", std::static_pointer_cast<handshake_packet>(packet)->timestamp);
+	const auto handshake = std::static_pointer_cast<handshake_packet>(packet);
+	if (handshake == nullptr) {
+		return;
+	}
+	PLOGD.printf("Session successfully created: timestamp=%lld", handshake->timestamp);
 }
 
 void client_packet_handler::handle_notify_msg_to_server(std::shared_ptr<packet> packet) {
 	auto notify_message_to_server = std::static_pointer_cast<notify_message_to_server_packet>(packet);
+	if (notify_message_to_server == nullptr || notify_message_to_server->base64_message_data == nullptr) {
+		PLOGE.printf("Empty notify-message packet");
+		return;
+	}
+
 	auto decoded = base64::decode_into<std::vector<char>>(notify_message_to_server->base64_message_data.c_str());
-	if (decoded.size() != notify_message_to_server->message_data_size) {
-		PLOGE.printf("Decoded message size does not match message data size");
+	if (decoded.size() != static_cast<size_t>(notify_message_to_server->message_data_size)) {
+		PLOGE.printf("Decoded message size does not match message data size: %zu != %d",
+			decoded.size(), notify_message_to_server->message_data_size);
 		return;
 	}
 
@@ -110,6 +122,6 @@ void client_packet_handler::handle_notify_msg_to_server(std::shared_ptr<packet> 
 
 void client_packet_handler::send_packet(std::shared_ptr<packet> packet) {
 	if (std::shared_ptr<packet_sender> ptr = sender.lock()) {
-		ptr->send_packet(packet);
+		ptr->send_packet(std::move(packet));
 	}
 }

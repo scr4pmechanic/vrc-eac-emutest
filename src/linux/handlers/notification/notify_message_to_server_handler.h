@@ -2,14 +2,11 @@
 
 #include <memory>
 
-#include "common/eos/eos_api.h"
+#include "common/eos/eos_anticheat_types.h"
 #include "common/protocol/packet.h"
 
 namespace anticheat_notification {
-	// EOS_AntiCheatClient_BeginSession refuses to start without the outbound
-	// transport, so bind it once even if the client has not asked for it yet.
-	void ensure_message_to_server_bound(EOS_HAntiCheatClient handle, int32_t api_version);
-
+	void ensure_message_to_server_bound(EOS_HAntiCheatClient handle, int api_version);
 	void clear_message_to_server_bound();
 }
 

@@ -1,13 +1,15 @@
 #include "begin_session_handler.h"
 
+#include <cstdint>
+
+#include <plog/Log.h>
+
 #include "common/protocol/packets/begin_session_packet.h"
 
 #include "../../eos/eos_anticheat.h"
 #include "../../eos/eos_platform.h"
 #include "../../servers/websocket_server.h"
 #include "../notification/notify_message_to_server_handler.h"
-
-#include <cstdint>
 
 namespace {
 	EOS_AntiCheatClient_EndSessionOptions make_end_options() {
@@ -24,9 +26,14 @@ namespace {
 
 void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	auto begin_session = std::static_pointer_cast<begin_session_packet>(packet);
+	if (begin_session == nullptr) {
+		PLOGE.printf("Empty begin-session packet");
+		return;
+	}
 
-	auto anticheat_interface = eos_platform::get_anticheat_client_interface();
-	if (anticheat_interface == NULL) {
+	// EOS_HAntiCheatClient is an integer handle; 0 is "no interface".
+	const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
+	if (anticheat_interface == 0) {
 		PLOGF.printf("Could not retrieve anticheat client interface");
 		return;
 	}

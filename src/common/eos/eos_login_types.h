@@ -58,3 +58,8 @@ struct EOS_Connect_LoginStatusChangedCallbackInfo {
 EOS_DECLARE_CALLBACK(EOS_Connect_OnLoginStatusChangedCallback, const EOS_Connect_LoginStatusChangedCallbackInfo*);
 
 #pragma pack(pop)
+
+// EOS_LS_* names. The trimmed enum carries the type but not these enumerators, which
+// is why the call sites never resolved. Supplied here instead of as bare literals.
+inline constexpr EOS_ELoginStatus EOS_LS_NotLoggedIn = static_cast<EOS_ELoginStatus>(0);
+inline constexpr EOS_ELoginStatus EOS_LS_LoggedIn = static_cast<EOS_ELoginStatus>(2);

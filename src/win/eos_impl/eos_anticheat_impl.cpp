@@ -1,18 +1,25 @@
-#include "../emulator_client.h"
-#include "../handler/handlers/client_packet_handler.h"
 #include "eos_anticheat_impl.h"
+
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include <plog/Log.h>
+
 #include "base64.hpp"
 #include "common/eos/eos_anticheat_notify_types.h"
 #include "common/eos/eos_anticheat_types.h"
 #include "common/eos/eos_api.h"
+#include "common/eos/eos_general_types.h"
 #include "common/protocol/packets/begin_session_packet.h"
 #include "common/protocol/packets/end_session_packet.h"
 #include "common/protocol/packets/notify_message_to_server_packet.h"
 #include "common/protocol/packets/receive_message_packet.h"
 
-#include <atomic>
-#include <mutex>
-#include <vector>
+#include "../emulator_client.h"
+#include "../handler/handlers/client_packet_handler.h"
 
 namespace {
 	std::mutex session_state_mutex;
@@ -35,12 +42,18 @@ namespace {
 	std::mutex integrity_mutex;
 	std::vector<integrity_violation_registration> integrity_registrations;
 	std::atomic<EOS_NotificationId> next_integrity_id = 1;
+
+	void send(const std::shared_ptr<packet>& packet) {
+		if (auto* instance = emulator_client::get_instance()) {
+			instance->send_packet(packet);
+		}
+	}
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
-DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient handle, const EOS_AntiCheatClient_AddNotifyMessageToServerOptions* options, void* client_data, const EOS_AntiCheatClient_OnMessageToServerCallback notification_fn) {
-	if (notification_fn == nullptr) {
-		PLOGE.printf("AddNotifyMessageToServer called without a callback");
+DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient, const EOS_AntiCheatClient_AddNotifyMessageToServerOptions* options, void* client_data, const EOS_AntiCheatClient_OnMessageToServerCallback notification_fn) {
+	if (options == nullptr || notification_fn == nullptr) {
+		PLOGE.printf("AddNotifyMessageToServer called without options or callback");
 		return 0;
 	}
 
@@ -54,14 +67,14 @@ DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient handle, c
 	auto packet = std::make_shared<notify_message_to_server_packet>();
 	packet->require_bind = true;
 	packet->options.ApiVersion = options->ApiVersion;
-	emulator_client::get_instance()->send_packet(packet);
+	send(packet);
 
 	PLOGD.printf("AddNotifyMessageToServer registered");
 	return 1;
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
-DummyEOS_AntiCheatClient_AddNotifyClientIntegrityViolated(EOS_HAntiCheatClient handle, const EOS_AntiCheatClient_AddNotifyClientIntegrityViolatedOptions* options, void* client_data, const EOS_AntiCheatClient_OnClientIntegrityViolatedCallback notification_fn) {
+DummyEOS_AntiCheatClient_AddNotifyClientIntegrityViolated(EOS_HAntiCheatClient, const EOS_AntiCheatClient_AddNotifyClientIntegrityViolatedOptions*, void* client_data, const EOS_AntiCheatClient_OnClientIntegrityViolatedCallback notification_fn) {
 	if (notification_fn == nullptr) {
 		PLOGE.printf("AddNotifyClientIntegrityViolated called without a callback");
 		return 0;
@@ -78,7 +91,7 @@ DummyEOS_AntiCheatClient_AddNotifyClientIntegrityViolated(EOS_HAntiCheatClient h
 }
 
 EOS_DECLARE_FUNC(void)
-DummyEOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated(EOS_HAntiCheatClient handle, EOS_NotificationId id) {
+DummyEOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated(EOS_HAntiCheatClient, EOS_NotificationId id) {
 	std::lock_guard lock(integrity_mutex);
 	for (auto it = integrity_registrations.begin(); it != integrity_registrations.end(); ++it) {
 		if (it->id == id) {
@@ -89,13 +102,19 @@ DummyEOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated(EOS_HAntiCheatClien
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient handle, const EOS_AntiCheatClient_BeginSessionOptions* options) {
+DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient, const EOS_AntiCheatClient_BeginSessionOptions* options) {
+	if (options == nullptr) {
+		PLOGE.printf("BeginSession called without options");
+		return eos_result::InvalidParameters;
+	}
+
 	PLOGI.printf("Beginning session with mode: %d", options->Mode);
 	auto packet = std::make_shared<begin_session_packet>();
 	packet->api_version = options->ApiVersion;
 	packet->user_id = options->LocalUserId;
 	packet->mode = options->Mode;
-	emulator_client::get_instance()->send_packet(packet);
+	send(packet);
+
 	{
 		std::lock_guard lock(session_state_mutex);
 		has_active_session = true;
@@ -110,11 +129,12 @@ DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient handle, const EOS_Ant
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient handle, const EOS_AntiCheatClient_EndSessionOptions* options) {
+DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient, const EOS_AntiCheatClient_EndSessionOptions*) {
 	PLOGI.printf("Ending session");
 	auto packet = std::make_shared<end_session_packet>();
 	packet->options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-	emulator_client::get_instance()->send_packet(packet);
+	send(packet);
+
 	{
 		std::lock_guard lock(session_state_mutex);
 		has_active_session = false;
@@ -125,18 +145,20 @@ DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient handle, const EOS_AntiC
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_AntiCheatClient_ReceiveMessageFromServer(EOS_HAntiCheatClient handle, const EOS_AntiCheatClient_ReceiveMessageFromServerOptions* options) {
-	std::vector<char> message_bytes;
-	for (int i = 0; i < options->DataLengthBytes; i++) {
-		message_bytes.push_back(static_cast<const char*>(options->Data)[i]);
+DummyEOS_AntiCheatClient_ReceiveMessageFromServer(EOS_HAntiCheatClient, const EOS_AntiCheatClient_ReceiveMessageFromServerOptions* options) {
+	if (options == nullptr || options->Data == nullptr) {
+		PLOGE.printf("ReceiveMessageFromServer called without data");
+		return eos_result::InvalidParameters;
 	}
-	auto message_base64 = base64::encode_into<std::string>(message_bytes.begin(), message_bytes.end());
+
+	const auto* bytes = static_cast<const char*>(options->Data);
+	const auto message_base64 = base64::encode_into<std::string>(bytes, bytes + options->DataLengthBytes);
 
 	auto packet = std::make_shared<receive_message_packet>();
 	packet->api_version = options->ApiVersion;
 	packet->base64_message = nullable_string(message_base64);
 	packet->data_length_bytes = options->DataLengthBytes;
-	emulator_client::get_instance()->send_packet(packet);
+	send(packet);
 
 	return EOS_Success;
 }
@@ -189,5 +211,5 @@ void recreate_anticheat_session_if_needed() {
 	begin_packet->api_version = api_version;
 	begin_packet->user_id = user_id;
 	begin_packet->mode = mode;
-	emulator_client::get_instance()->send_packet(begin_packet);
+	send(begin_packet);
 }

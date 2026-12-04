@@ -1,5 +1,9 @@
+#include <cstdint>
+#include <memory>
 #include <mutex>
 #include <thread>
+
+#include <plog/Log.h>
 
 #include "../emulator_client.h"
 #include "common/api/requests/login_request.h"
@@ -7,35 +11,55 @@
 #include "common/api/response/login_response.h"
 #include "common/api/response/login_status_response.h"
 #include "common/eos/eos_api.h"
+#include "common/eos/eos_general_types.h"
 #include "common/eos/eos_login_types.h"
 #include "common/utils.h"
 #include "eos_notification_impl.h"
 
 namespace {
+	// The game treats the callback as a network round trip and starts its own retry
+	// clock if it lands too fast.
+	constexpr unsigned int CALLBACK_DELAY_MS = 400;
+
 	// Mirrors what the real SDK does: the transition is reported relative to the last
 	// status observed for that user, so a logout surfaces as LoggedIn -> NotLoggedIn.
 	std::mutex last_status_mutex;
 	EOS_ProductUserId last_status_user = 0;
-	EOS_ELoginStatus last_status = 0;  // EOS_LS_NotLoggedIn
+	EOS_ELoginStatus last_status = EOS_LS_NotLoggedIn;
 }
 
 void login_callback(const EOS_Connect_OnLoginCallback completion_delegate, void* client_data, std::shared_ptr<login_response> response) {
-	utils::sleep(400);
-	EOS_Connect_LoginCallbackInfo info{};
-	info.ResultCode = response->result_code;
-	info.ClientData = client_data;
-	info.LocalUserId = response->local_user_id;
-	info.ContinuanceToken = response->continuance_token;
+	utils::sleep(CALLBACK_DELAY_MS);
 
-	if (info.ResultCode == EOS_Success) {
-		PLOGD.printf("Login callback: success, user_id=%llu", static_cast<unsigned long long>(info.LocalUserId));
+	EOS_Connect_LoginCallbackInfo info{};
+	info.ClientData = client_data;
+
+	if (response == nullptr) {
+		// The request never reached the server. Still complete the delegate, otherwise
+		// the game sits on a callback that is never coming.
+		info.ResultCode = eos_result::UnexpectedError;
+		info.LocalUserId = 0;
+		info.ContinuanceToken = 0;
+		PLOGE.printf("Login callback: request did not complete, reporting failure");
 	} else {
-		PLOGD.printf("Login callback: failed with %d, user_id=%llu, continuance=%llu",
-			info.ResultCode,
-			static_cast<unsigned long long>(info.LocalUserId),
-			static_cast<unsigned long long>(info.ContinuanceToken));
+		info.ResultCode = response->result_code;
+		info.LocalUserId = response->local_user_id;
+		info.ContinuanceToken = response->continuance_token;
+
+		if (info.ResultCode == EOS_Success) {
+			PLOGD.printf("Login callback: success, user_id=%llu", static_cast<unsigned long long>(info.LocalUserId));
+		} else {
+			PLOGD.printf("Login callback: failed with %d, user_id=%llu, continuance=%llu",
+				info.ResultCode,
+				static_cast<unsigned long long>(info.LocalUserId),
+				static_cast<unsigned long long>(info.ContinuanceToken));
+		}
 	}
 
+	if (completion_delegate == nullptr) {
+		PLOGE.printf("Login completed with no completion delegate");
+		return;
+	}
 	completion_delegate(&info);
 
 	if (info.ResultCode != EOS_Success) {
@@ -45,16 +69,27 @@ void login_callback(const EOS_Connect_OnLoginCallback completion_delegate, void*
 	EOS_ELoginStatus previous;
 	{
 		std::lock_guard lock(last_status_mutex);
-		previous = (last_status_user == info.LocalUserId) ? last_status : 0;  // EOS_LS_NotLoggedIn
+		previous = (last_status_user == info.LocalUserId) ? last_status : EOS_LS_NotLoggedIn;
 		last_status_user = info.LocalUserId;
-		last_status = 2;  // EOS_LS_LoggedIn
+		last_status = EOS_LS_LoggedIn;
 	}
 
-	notify_login_status_changed(previous, 2 /* EOS_LS_LoggedIn */, info.LocalUserId);
+	notify_login_status_changed(previous, EOS_LS_LoggedIn, info.LocalUserId);
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_Connect_Login(EOS_HConnect handle, const EOS_Connect_LoginOptions* options, void* client_data, const EOS_Connect_OnLoginCallback completion_delegate) {
+DummyEOS_Connect_Login(EOS_HConnect, const EOS_Connect_LoginOptions* options, void* client_data, const EOS_Connect_OnLoginCallback completion_delegate) {
+	if (options == nullptr) {
+		PLOGE.printf("EOS_Connect_Login called without options");
+		return eos_result::InvalidParameters;
+	}
+
+	auto* client = emulator_client::get_instance();
+	if (client == nullptr) {
+		PLOGF.printf("EOS_Connect_Login called before EOS_Initialize");
+		return eos_result::UnexpectedError;
+	}
+
 	auto request = std::make_shared<login_request>();
 	request->api_version = options->ApiVersion;
 
@@ -73,26 +108,34 @@ DummyEOS_Connect_Login(EOS_HConnect handle, const EOS_Connect_LoginOptions* opti
 	}
 
 	PLOGI.printf("Requesting login to proxy");
-	auto response = emulator_client::get_instance()->send_request<login_response>(request);
+	auto response = client->send_request<login_response>(request);
 	std::thread(login_callback, completion_delegate, client_data, response).detach();
 
-	// EOS_Success means "accepted, the outcome arrives through the callback". This
-	// used to be void, so the game read whatever was left in the return register.
+	// EOS_Success means "accepted, the outcome arrives through the callback".
 	return EOS_Success;
 }
 
 EOS_DECLARE_FUNC(EOS_ELoginStatus)
-DummyEOS_Connect_GetLoginStatus(EOS_HConnect Handle, EOS_ProductUserId LocalUserId) {
+DummyEOS_Connect_GetLoginStatus(EOS_HConnect, EOS_ProductUserId LocalUserId) {
+	auto* client = emulator_client::get_instance();
+	if (client == nullptr) {
+		PLOGF.printf("EOS_Connect_GetLoginStatus called before EOS_Initialize");
+		return EOS_LS_NotLoggedIn;
+	}
+
 	auto request = std::make_shared<login_status_request>();
 	request->user_id = LocalUserId;
 
-	auto response = emulator_client::get_instance()->send_request<login_status_response>(request);
-	const EOS_ELoginStatus status = response->status;
+	auto response = client->send_request<login_status_response>(request);
+	const EOS_ELoginStatus status = response != nullptr ? response->status : EOS_LS_NotLoggedIn;
+	if (response == nullptr) {
+		PLOGE.printf("Login status request did not complete");
+	}
 
 	EOS_ELoginStatus previous;
 	{
 		std::lock_guard lock(last_status_mutex);
-		previous = (last_status_user == LocalUserId) ? last_status : 0;  // EOS_LS_NotLoggedIn
+		previous = (last_status_user == LocalUserId) ? last_status : EOS_LS_NotLoggedIn;
 		last_status_user = LocalUserId;
 		last_status = status;
 	}

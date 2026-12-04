@@ -1,5 +1,7 @@
 #include "initialize_eos_handler.h"
 
+#include <plog/Log.h>
+
 #include "common/eos/eos_general_types.h"
 #include "common/protocol/packets/initialize_eos_packet.h"
 
@@ -15,6 +17,10 @@ void initialize_eos_handler::handle(std::shared_ptr<packet> packet) {
 	}
 
 	auto initialize_eos = std::static_pointer_cast<initialize_eos_packet>(packet);
+	if (initialize_eos == nullptr) {
+		PLOGE.printf("Empty initialize-eos packet");
+		return;
+	}
 
 	EOS_InitializeOptions options{};
 	options.ApiVersion = initialize_eos->api_version;

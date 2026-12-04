@@ -2,7 +2,9 @@
 
 #include <condition_variable>
 #include <mutex>
+
 #include <plog/Log.h>
+
 #include "common/eos/eos_api.h"
 #include "eos_utils.h"
 
@@ -10,6 +12,11 @@ namespace {
 	std::mutex platform_mutex;
 	std::condition_variable platform_created_cv;
 	EOS_HPlatform hPlatform = NULL;
+
+	EOS_HPlatform current_platform() {
+		std::lock_guard lock(platform_mutex);
+		return hPlatform;
+	}
 }
 
 void eos_platform::create_platform(EOS_Platform_Options const& options) {
@@ -24,7 +31,7 @@ void eos_platform::create_platform(EOS_Platform_Options const& options) {
 		}
 	}
 
-	typedef EOS_HPlatform (EOS_CALL*EOS_Platform_Create)(EOS_Platform_Options const*);
+	using EOS_Platform_Create = EOS_HPlatform(EOS_CALL*)(EOS_Platform_Options const*);
 	static auto eos_create_platform = reinterpret_cast<EOS_Platform_Create>(
 		eos_utils::get_eos_proc_addr("EOS_Platform_Create"));
 	if (!eos_create_platform) {
@@ -37,6 +44,7 @@ void eos_platform::create_platform(EOS_Platform_Options const& options) {
 		PLOGE.printf("Failed to call EOS_Platform_Create!");
 		return;
 	}
+
 	{
 		std::lock_guard lock(platform_mutex);
 		hPlatform = platform;
@@ -46,7 +54,7 @@ void eos_platform::create_platform(EOS_Platform_Options const& options) {
 }
 
 void eos_platform::tick() {
-	typedef void (EOS_CALL*EOS_Platform_Tick)(EOS_HPlatform);
+	using EOS_Platform_Tick = void(EOS_CALL*)(EOS_HPlatform);
 	static auto eos_platform_tick = reinterpret_cast<EOS_Platform_Tick>(
 		eos_utils::get_eos_proc_addr("EOS_Platform_Tick"));
 	if (!eos_platform_tick) {
@@ -54,12 +62,7 @@ void eos_platform::tick() {
 		return;
 	}
 
-	EOS_HPlatform platform = NULL;
-	{
-		std::lock_guard lock(platform_mutex);
-		platform = hPlatform;
-	}
-
+	const auto platform = current_platform();
 	if (platform == NULL) {
 		return;
 	}
@@ -68,7 +71,7 @@ void eos_platform::tick() {
 }
 
 EOS_HConnect eos_platform::get_connect_interface() {
-	typedef EOS_HConnect (EOS_CALL*EOS_Platform_GetConnectInterface)(EOS_HPlatform);
+	using EOS_Platform_GetConnectInterface = EOS_HConnect(EOS_CALL*)(EOS_HPlatform);
 	static auto eos_platform_get_connect_interface = reinterpret_cast<EOS_Platform_GetConnectInterface>(
 		eos_utils::get_eos_proc_addr("EOS_Platform_GetConnectInterface"));
 	if (!eos_platform_get_connect_interface) {
@@ -76,28 +79,25 @@ EOS_HConnect eos_platform::get_connect_interface() {
 		return 0;
 	}
 
-	EOS_HPlatform platform = NULL;
-	{
-		std::lock_guard lock(platform_mutex);
-		platform = hPlatform;
-	}
-
+	const auto platform = current_platform();
 	if (platform == NULL) {
-		PLOGW.printf("EOS_Platform_GetConnectInterface requested before platform creation");
+		// Login polls this while the create packet is still in flight; a warning per
+		// poll was noise.
+		PLOGD.printf("EOS_Platform_GetConnectInterface requested before platform creation");
 		return 0;
 	}
 
-	EOS_HConnect hConnect = eos_platform_get_connect_interface(platform);
-	if (!hConnect) {
+	const auto connect_interface = eos_platform_get_connect_interface(platform);
+	if (!connect_interface) {
 		PLOGE.printf("Failed to call EOS_Platform_GetConnectInterface!");
 		return 0;
 	}
 
-	return hConnect;
+	return connect_interface;
 }
 
 EOS_HAntiCheatClient eos_platform::get_anticheat_client_interface() {
-	typedef EOS_HAntiCheatClient (EOS_CALL*EOS_Platform_GetAntiCheatClientInterface)(EOS_HPlatform);
+	using EOS_Platform_GetAntiCheatClientInterface = EOS_HAntiCheatClient(EOS_CALL*)(EOS_HPlatform);
 	static auto eos_platform_get_anticheat_client_interface = reinterpret_cast<EOS_Platform_GetAntiCheatClientInterface>(
 		eos_utils::get_eos_proc_addr("EOS_Platform_GetAntiCheatClientInterface"));
 	if (!eos_platform_get_anticheat_client_interface) {
@@ -105,14 +105,9 @@ EOS_HAntiCheatClient eos_platform::get_anticheat_client_interface() {
 		return 0;
 	}
 
-	EOS_HPlatform platform = NULL;
-	{
-		std::lock_guard lock(platform_mutex);
-		platform = hPlatform;
-	}
-
+	const auto platform = current_platform();
 	if (platform == NULL) {
-		PLOGW.printf("EOS_Platform_GetAntiCheatClientInterface requested before platform creation");
+		PLOGD.printf("EOS_Platform_GetAntiCheatClientInterface requested before platform creation");
 		return 0;
 	}
 

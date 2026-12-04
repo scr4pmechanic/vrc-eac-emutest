@@ -5,12 +5,13 @@
 #include <memory>
 #include <mutex>
 #include <string>
+
 #include <plog/Log.h>
 
-#include "vlock.h"
 #include "common/api/requests/login_request.h"
 #include "common/api/response/login_response.h"
 #include "common/eos/eos_login_types.h"
+#include "vlock.h"
 
 #include "../eos/eos_connect.h"
 #include "../eos/eos_platform.h"
@@ -27,6 +28,7 @@ namespace {
 	// serialized: the repeat waits for the first to finish instead of racing it.
 	std::mutex login_mutex;
 
+	// All guarded by login_mutex, which the handler holds for its whole body.
 	std::string last_key;
 	std::shared_ptr<login_response> last_result;
 	std::chrono::steady_clock::time_point last_result_time;
@@ -34,6 +36,24 @@ namespace {
 
 	// The retry lands well inside this; a deliberate re-login after a pause does not.
 	constexpr auto LOGIN_REPLAY_WINDOW = std::chrono::seconds(2);
+
+	// Enough of the payload to identify the subject without holding the whole JWT.
+	constexpr size_t LOGIN_KEY_PREFIX = 48;
+
+	// The callback is asynchronous, so a lost one must not park the HTTP worker.
+	constexpr auto LOGIN_CALLBACK_TIMEOUT = std::chrono::seconds(15);
+
+	// Bounded wait for the platform when the websocket create packet has not landed yet.
+	// VRChat gives up on the request and tears the session down if this hangs.
+	constexpr auto PLATFORM_WAIT = std::chrono::seconds(10);
+
+	std::shared_ptr<login_response> make_failure(const int result_code) {
+		auto response = std::make_shared<login_response>();
+		response->result_code = result_code;
+		response->local_user_id = 0;
+		response->continuance_token = 0;
+		return response;
+	}
 
 	// The token is a JWT minted fresh per call: same subject, different nonce. The
 	// payload opens with the stable user id, so a prefix identifies the caller.
@@ -48,8 +68,7 @@ namespace {
 			return std::to_string(request.credentials.Type) + ":" + token;
 		}
 
-		constexpr size_t KEY_PREFIX = 48;
-		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, KEY_PREFIX);
+		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, LOGIN_KEY_PREFIX);
 	}
 }
 
@@ -73,6 +92,10 @@ void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) 
 
 std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request) {
 	auto request_login = std::static_pointer_cast<login_request>(request);
+	if (request_login == nullptr) {
+		PLOGE.printf("Null login request");
+		return make_failure(-1);
+	}
 
 	std::lock_guard login_lock(login_mutex);
 
@@ -143,28 +166,19 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	EOS_HConnect connect_interface = eos_platform::get_connect_interface();
 	if (connect_interface == 0) {
 		// Login arrives over HTTP, but the platform is created over the websocket, so
-		// this can genuinely race the create_platform packet. Wait for it, but do not
-		// park the HTTP worker forever: VRChat gives up on the request and tears the
-		// whole session down if it hangs.
-		PLOGW.printf("Connect interface unavailable during login, waiting up to 10s for platform creation");
-		if (!eos_platform::wait_for_platform_created(std::chrono::seconds(10))) {
-			PLOGE.printf("Platform was still not created after 10s, failing the login");
-			auto response = std::make_shared<login_response>();
-			response->result_code = -1;
-			response->local_user_id = 0;
-			response->continuance_token = 0;
-			return response;
+		// this can genuinely race the create_platform packet.
+		PLOGW.printf("Connect interface unavailable during login, waiting up to %llds for platform creation",
+			static_cast<long long>(PLATFORM_WAIT.count()));
+		if (!eos_platform::wait_for_platform_created(PLATFORM_WAIT)) {
+			PLOGE.printf("Platform was still not created after waiting, failing the login");
+			return make_failure(-1);
 		}
 		connect_interface = eos_platform::get_connect_interface();
 	}
 
 	if (connect_interface == 0) {
 		PLOGE.printf("Connect interface is still unavailable after waiting");
-		auto response = std::make_shared<login_response>();
-		response->result_code = -1;
-		response->local_user_id = 0;
-		response->continuance_token = 0;
-		return response;
+		return make_failure(-1);
 	}
 
 	const auto login_result = eos_connect::login(connect_interface, options, &lock, &request_login_callback);
@@ -175,14 +189,9 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		PLOGD.printf("eos_connect::login returned %d, waiting for the callback anyway", login_result);
 	}
 
-	// Bounded so a lost callback still cannot park this HTTP worker for good.
-	if (!lock.wait_for(std::chrono::seconds(15))) {
+	if (!lock.wait_for(LOGIN_CALLBACK_TIMEOUT)) {
 		PLOGE.printf("Login callback never arrived (sync result %d)", login_result);
-		auto response = std::make_shared<login_response>();
-		response->result_code = login_result != EOS_Success ? login_result : -1;
-		response->local_user_id = 0;
-		response->continuance_token = 0;
-		return response;
+		return make_failure(login_result != EOS_Success ? login_result : -1);
 	}
 
 	auto response = lock.get();

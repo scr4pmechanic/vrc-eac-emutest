@@ -6,6 +6,7 @@
 #include <cwchar>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "bootstrapper.h"
 #include "common/constants.h"
@@ -16,6 +17,9 @@
 #include "servers/websocket_server.h"
 
 namespace {
+	constexpr DWORD SHUTDOWN_GRACE_MS = 100;
+	constexpr int SHUTDOWN_GRACE_STEPS = 50;
+
 	// Shares config.json with the Windows-side DLL, which writes a nested ports object.
 	// Accept both shapes so either side can create the file first.
 	int read_port(const nlohmann::json& config, const char* flat_key, const char* nested_key, int fallback) {
@@ -114,8 +118,8 @@ namespace {
 		websocket_server::shutdown();
 
 		// The loop ticks at 30 fps, so leaving takes a frame at most unless it is stuck.
-		for (int i = 0; i < 50 && !bootstrapper::has_stopped(); ++i) {
-			Sleep(100);
+		for (int i = 0; i < SHUTDOWN_GRACE_STEPS && !bootstrapper::has_stopped(); ++i) {
+			Sleep(SHUTDOWN_GRACE_MS);
 		}
 
 		if (!bootstrapper::has_stopped()) {
@@ -136,6 +140,40 @@ namespace {
 		CloseHandle(CreateThread(nullptr, 0, shutdown_thread, nullptr, 0, nullptr));
 		return TRUE;
 	}
+
+	// Both exit() and system("pause") run under the loader lock when called from
+	// DllMain. Waiting on a detached thread avoids both: the process keeps loading and
+	// dies when the user acknowledges.
+	void wait_for_key_and_exit(const int code) {
+		std::thread([code] {
+			std::getchar();
+			TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+		}).detach();
+	}
+
+	void print_config_banner() {
+		printf("\n\r\n\r");
+		printf("+========================================================+\n\r");
+		printf("|        Configuration file has been generated!          |\n\r");
+		printf("| Edit the config.json file and restart the application. |\n\r");
+		printf("+========================================================+\n\r");
+	}
+
+	// Writes a starter config and parks the process until the user has edited it.
+	void create_default_config() {
+		nlohmann::json json;
+		json["ip"] = "192.168.XXX.XXX";
+		json["tcp"] = 7777;
+		json["http"] = 7778;
+		json["logger"] = "debug";
+
+		if (!utils::write_file("config.json", json.dump(4))) {
+			PLOGE.printf("Could not write config.json");
+		}
+
+		print_config_banner();
+		wait_for_key_and_exit(1);
+	}
 }
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
@@ -155,23 +193,26 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
 
 	std::optional<std::string> config = utils::read_file("config.json");
 	if (!config.has_value()) {
-		nlohmann::json json;
-		json["ip"] = "192.168.XXX.XXX";
-		json["tcp"] = 7777;
-		json["http"] = 7778;
-		json["logger"] = "debug";
-		utils::write_file("config.json", json.dump(4));
-
-		printf("\n\r\n\r");
-		printf("+========================================================+\n\r");
-		printf("|        Configuration file has been generated!          |\n\r");
-		printf("| Edit the config.json file and restart the application. |\n\r");
-		printf("+========================================================+\n\r");
-		system("pause");
-		exit(1);
+		create_default_config();
+		return TRUE;
 	}
 
-	const nlohmann::json json = nlohmann::json::parse(config.value());
+	nlohmann::json json;
+	try {
+		json = nlohmann::json::parse(config.value());
+	} catch (const std::exception& error) {
+		PLOGE.printf("config.json is not valid JSON: %s", error.what());
+		printf("\n\rconfig.json is not valid JSON: %s\n\r", error.what());
+		wait_for_key_and_exit(1);
+		return TRUE;
+	}
+
+	if (!json.is_object()) {
+		PLOGE.printf("config.json is not a JSON object");
+		wait_for_key_and_exit(1);
+		return TRUE;
+	}
+
 	utils::set_log_level(parse_severity(json));
 
 	terminate_stale_instances();
