@@ -7,7 +7,6 @@
 
 class utils {
 public:
-	static void create_console();
 	static bool has_console();
 
 	// Installs logging once per process. The destination is chosen from the host:
@@ -32,8 +31,7 @@ public:
 	static void shutdown_logging();
 
 	// Retries the plugin connection now instead of on the backoff. Called from
-	// EOS_Initialize and EOS_Platform_Create, which run long after the plugin has loaded.
-	// No-op unless the bridge was started.
+	// EOS_Initialize and EOS_Platform_Create. No-op unless the bridge was started.
 	static void bind_log_bridge();
 
 	static void set_log_level(plog::Severity severity);

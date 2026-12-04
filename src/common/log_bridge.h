@@ -22,11 +22,8 @@ namespace log_bridge {
 	void start();
 
 	// Retries immediately, ignoring the backoff and restarting the fast cadence. Called
-	// from EOS_Initialize and EOS_Platform_Create, which run long after the plugin has
-	// had its chance to load.
+	// from EOS_Initialize and EOS_Platform_Create.
 	void connect_now();
-
-	bool is_connected();
 
 	// Queues one record and returns. Framing is done here so the worker only copies.
 	// The function name is narrow because plog keeps getFunc() narrow; the message is

@@ -33,9 +33,6 @@ namespace {
 	// A sink that cannot open retries at this cadence instead of once per record.
 	constexpr ULONGLONG OPEN_RETRY_MS = 1000;
 
-	// How often a rotating sink checks that its handle still points at its path.
-	constexpr ULONGLONG IDENTITY_CHECK_MS = 2000;
-
 	enum class host_mode {
 		// No loader in play. Own window, own file.
 		standalone,
@@ -113,15 +110,22 @@ namespace {
 		return text != nullptr ? std::wstring(text) : std::wstring();
 	}
 
-	// MSVC's __FUNCTION__, which plog uses, decorates free functions in an anonymous
-	// namespace as "`anonymous-namespace'::name". The decoration carries no information,
-	// so it is stripped here rather than moving every helper into a named namespace.
+	// MSVC's __FUNCTION__, which plog uses, adds two decorations with no informational
+	// value: an anonymous namespace is spelled "`anonymous-namespace'::" and a lambda body
+	// is suffixed "::<lambda_N>::operator ()". Both are stripped here rather than moving
+	// every helper into a named namespace or wrapping every lambda.
 	std::string clean_function(const char* function) {
 		if (function == nullptr) {
 			return {};
 		}
 
 		std::string name(function);
+
+		const auto lambda = name.find("::<lambda_");
+		if (lambda != std::string::npos) {
+			name.erase(lambda);
+		}
+
 		constexpr char decoration[] = "`anonymous-namespace'::";
 		constexpr size_t decoration_length = sizeof(decoration) - 1;
 
@@ -288,13 +292,9 @@ namespace {
 		HANDLE m_out = nullptr;
 	};
 
-	// Append-only, reopened after a rotation, and it gives up quietly rather than
-	// dropping the record when the path cannot be opened.
-	//
-	// Append-only also makes truncation self-healing: FILE_APPEND_DATA always writes at
-	// the current end of file, so a truncate needs no action here. Only a rotation, where
-	// the handle keeps following the moved file and the path grows a new one, needs the
-	// handle replaced - hence the identity check.
+	// Append-only, and it gives up quietly rather than dropping the record when the path
+	// cannot be opened. Nothing rotates this file, so there is no identity check: our own
+	// log beside the executable is never moved out from under the handle.
 	class FileSink : public plog::IAppender {
 	public:
 		void write(const plog::Record& record) override {
@@ -306,12 +306,7 @@ namespace {
 			m_path = std::move(path);
 		}
 
-		// For a file the host rotates. Costs one attribute-only open every two seconds.
-		void set_track_rotation() {
-			m_track_rotation = true;
-		}
-
-		// Used when the bridge takes over: stop holding the file.
+		// Used when the bridge takes over, and on detach.
 		void close() {
 			plog::util::MutexLock lock(m_mutex);
 			if (m_file != INVALID_HANDLE_VALUE) {
@@ -329,14 +324,6 @@ namespace {
 			}
 
 			plog::util::MutexLock lock(m_mutex);
-
-			if (m_track_rotation && m_file != INVALID_HANDLE_VALUE && !still_ours()) {
-				// The loader moved the log. The handle is now appending to the archive and
-				// the new file is going without, so drop it and reopen the path.
-				CloseHandle(m_file);
-				m_file = INVALID_HANDLE_VALUE;
-			}
-
 			if (!ensure()) {
 				return false;
 			}
@@ -357,42 +344,6 @@ namespace {
 		}
 
 	private:
-		// True when the path still resolves to the file this handle holds open.
-		bool still_ours() {
-			const auto now = GetTickCount64();
-			if (now < m_next_identity_check) {
-				return true;
-			}
-			m_next_identity_check = now + IDENTITY_CHECK_MS;
-
-			BY_HANDLE_FILE_INFORMATION ours{};
-			if (!GetFileInformationByHandle(m_file, &ours)) {
-				return false;
-			}
-
-			const auto wide = to_wide(m_path);
-			if (wide.empty()) {
-				return true;
-			}
-
-			const HANDLE probe = CreateFileW(wide.c_str(), FILE_READ_ATTRIBUTES,
-				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-				nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-			if (probe == INVALID_HANDLE_VALUE) {
-				// Gone for the moment; reopening recreates it.
-				return false;
-			}
-
-			BY_HANDLE_FILE_INFORMATION theirs{};
-			const bool read = GetFileInformationByHandle(probe, &theirs) != 0;
-			CloseHandle(probe);
-
-			return read
-				&& theirs.dwVolumeSerialNumber == ours.dwVolumeSerialNumber
-				&& theirs.nFileIndexHigh == ours.nFileIndexHigh
-				&& theirs.nFileIndexLow == ours.nFileIndexLow;
-		}
-
 		bool ensure() {
 			if (m_file != INVALID_HANDLE_VALUE) {
 				return true;
@@ -413,7 +364,7 @@ namespace {
 				return false;
 			}
 
-			// FILE_APPEND_DATA puts every write at the true end of file, so the loader can
+			// FILE_APPEND_DATA puts every write at the true end of file, so a reader can
 			// hold the same file open and neither side has to seek.
 			m_file = CreateFileW(wide.c_str(), FILE_APPEND_DATA,
 				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -425,8 +376,6 @@ namespace {
 		std::string m_path;
 		HANDLE m_file = INVALID_HANDLE_VALUE;
 		ULONGLONG m_retry_after = 0;
-		ULONGLONG m_next_identity_check = 0;
-		bool m_track_rotation = false;
 	};
 
 	ConsoleSink* console_sink() {
@@ -455,19 +404,17 @@ namespace {
 		}
 	}
 
-	// Called by the bridge on every transition, on the bridge's own thread.
+	// Called by the bridge on every transition, on the bridge's own thread. Only the
+	// failures are worth a line; a successful connect is implied by the mode line and by
+	// the records that follow.
 	void on_bridge_transition(const bool connected, const char* reason) {
 		if (connected) {
 			// Set the mode first so no record can still land in the file after the note.
 			mode = host_mode::loader_plugin;
 
-			const std::wstring line = L"Plugin connected, records go through MelonLoader from here";
 			if (file_enabled) {
-				file_sink()->write_line(plog::info, "utils::init_logging", line);
 				file_sink()->close();
 			}
-			// Buffered behind whatever is still queued, so it reads in order.
-			log_bridge::write(plog::info, "utils::init_logging", line);
 			return;
 		}
 
@@ -517,11 +464,6 @@ namespace {
 		static Router instance;
 		return &instance;
 	}
-}
-
-void utils::create_console() {
-	ensure_console();
-	SetConsoleTitleA("EAC Emulator");
 }
 
 bool utils::has_console() {

@@ -37,8 +37,7 @@ namespace {
 	// 30 fps. Integer division truncates 33.33 to 33, which is the frame the loop wants.
 	constexpr DWORD FRAME_MS = 1000 / 30;
 
-	// Held on a fatal startup error so the message can be read. Timed when there is no
-	// console, which is every loader-hosted launch.
+	// Held on a fatal startup error so the message can be read.
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 
 	// Without a transport nothing can reach the EAC backend, so the session, the outbound
@@ -69,13 +68,6 @@ namespace {
 		eos_platform::release_platform();
 		PLOGI.printf("Client gone, AntiCheat session and platform released");
 	}
-
-	void log_status(const bool connected) {
-		PLOGD.printf("Status: connected=%d platform=%d session=%d",
-			connected ? 1 : 0,
-			eos_platform::is_platform_created() ? 1 : 0,
-			eos_anticheat::is_session_active() ? 1 : 0);
-	}
 }
 
 void bootstrapper::request_shutdown() {
@@ -100,26 +92,20 @@ int bootstrapper::Dummy_WinMain() {
 	websocket_server::launch(tcp_port);
 
 	bool was_connected = false;
-	bool last_nominal = true;
 
 	while (running.load()) {
 		const bool connected = websocket_server::has_connection();
 
+		// Only transitions are logged. The state is spelled out on connect rather than
+		// sampled every frame, and the begin/end lines already carry the session moves.
 		if (was_connected && !connected) {
 			teardown_eos();
 		} else if (!was_connected && connected) {
-			PLOGI.printf("Client connected, resuming EOS loop");
+			PLOGI.printf("Client connected, resuming EOS loop (platform=%d session=%d)",
+				eos_platform::is_platform_created() ? 1 : 0,
+				eos_anticheat::is_session_active() ? 1 : 0);
 		}
 		was_connected = connected;
-
-		// Only transitions are logged; the repeating sample was pure volume.
-		const bool nominal = connected
-			&& eos_platform::is_platform_created()
-			&& eos_anticheat::is_session_active();
-		if (nominal != last_nominal) {
-			last_nominal = nominal;
-			log_status(connected);
-		}
 
 		Sleep(FRAME_MS);  // emulate 30 fps
 
@@ -172,7 +158,6 @@ void bootstrapper::hook_winmain() {
 	}
 
 	PLOGI.printf("Created WinMain function hook");
-	PLOGI.printf("Waiting for the main process...");
 	hook_installed = true;
 }
 

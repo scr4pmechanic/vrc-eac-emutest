@@ -12,14 +12,9 @@
 #include <thread>
 
 namespace {
-	// The first attempt lands just past DllMain. The plugin cannot be loaded that early,
-	// so an immediate try only burns one CreateFile.
-	constexpr ULONGLONG FIRST_ATTEMPT_MS = 100;
-
 	// Tight while the loader is still starting, then progressively slower. The plugin
-	// loads about a second in, so the fast window covers every case that works. The long
-	// tail only covers "the plugin is installed but its load failed", which costs one
-	// failed open per interval.
+	// loads well before the game reaches EOS, so the first attempt almost always lands;
+	// the schedule only matters when the plugin is installed but failed to load.
 	constexpr ULONGLONG FAST_RETRY_MS = 250;
 	constexpr ULONGLONG FAST_RETRY_UNTIL_MS = 5000;
 	constexpr ULONGLONG MEDIUM_RETRY_MS = 2000;
@@ -30,8 +25,8 @@ namespace {
 	// a second, and the file already carries the records themselves.
 	constexpr ULONGLONG REPORT_INTERVAL_MS = 60000;
 
-	// Replayed into the plugin when it connects. Past this the oldest go; the file holds
-	// the same window, so nothing is lost outright.
+	// Held until the plugin connects. Only reached when the connect fails, since the first
+	// attempt is immediate; past this the oldest go.
 	constexpr size_t MAX_HELD_FRAMES = 2048;
 
 	// Handshake the plugin answers with. A pipe that accepts the connection but does not
@@ -62,7 +57,6 @@ namespace {
 	ULONGLONG last_report = 0;
 	std::string reported_reason;
 
-	// Qualified: `reporter` belongs to the namespace, not to this anonymous one.
 	log_bridge::reporter report_fn = nullptr;
 	const char* failure = "not attempted";
 	bool started = false;
@@ -262,7 +256,10 @@ void log_bridge::start() {
 	started = true;
 	// Per process, so two games at once cannot cross their records.
 	pipe_name = "\\\\.\\pipe\\eac-emu-log-" + std::to_string(GetCurrentProcessId());
-	next_attempt = GetTickCount64() + FIRST_ATTEMPT_MS;
+
+	// Immediate. The plugin is loaded seconds before the game reaches EOS, so waiting
+	// would only buffer records that then land in one burst under a single timestamp.
+	next_attempt = 0;
 	worker = std::thread(worker_loop);
 }
 
@@ -275,11 +272,6 @@ void log_bridge::connect_now() {
 	first_attempt = 0;
 	next_attempt = 0;
 	cv.notify_one();
-}
-
-bool log_bridge::is_connected() {
-	std::lock_guard lock(mutex);
-	return current == state::connected;
 }
 
 void log_bridge::write(const plog::Severity severity, const char* function, const std::wstring& message) {
