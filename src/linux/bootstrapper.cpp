@@ -19,13 +19,38 @@
 
 namespace {
 	// Dummy_WinMain never returns on its own, so a console close had no way to let the
-	// game exit. Clearing this makes the loop fall out and WinMain return, which is the
-	// only path that lets Proton tear the prefix down normally.
+	// game exit. Clearing this makes the loop fall out, which is the only path that lets
+	// the process end at all.
 	std::atomic<bool> running = true;
 
-	// Set once the loop is behind us. The shutdown thread waits on this instead of
-	// guessing at a sleep, so it can tell a real unwind from a stuck loop.
+	// Set once the loop is behind us, so the shutdown thread can tell a real unwind from
+	// a stuck loop instead of guessing at a sleep.
 	std::atomic<bool> stopped = false;
+
+	// Falling edge only. The game's EAC client keeps its session across a transport
+	// drop, so the session must NOT be ended here: ending the SDK half leaves the two
+	// halves on different session keys, the challenge chain dies a few seconds later,
+	// and EAC reports an integrity timeout. Unbind so nothing late targets the dead
+	// transport, and let begin_session_handler keep the session when the client replays
+	// its BeginSession on reconnect.
+	void log_transport_drop() {
+		if (!eos_platform::is_platform_created()) {
+			// The first connection of a launch often drops before Create has been
+			// dispatched. There is nothing bound yet, so this is not a failure.
+			PLOGD.printf("Client dropped before the platform was created, nothing to unbind");
+			return;
+		}
+
+		anticheat_notification::clear_message_to_server_bound();
+		PLOGD.printf("Transport dropped, AntiCheat session kept alive");
+	}
+
+	void log_status(bool connected) {
+		PLOGD.printf("Status: connected=%d platform=%d session=%d",
+			connected ? 1 : 0,
+			eos_platform::is_platform_created() ? 1 : 0,
+			eos_anticheat::is_session_active() ? 1 : 0);
+	}
 }
 
 void bootstrapper::request_shutdown() {
@@ -56,25 +81,8 @@ int bootstrapper::Dummy_WinMain() {
 		const bool connected = websocket_server::has_connection();
 
 		if (was_connected && !connected) {
-			// Falling edge only. The game's EAC client keeps its session across a
-			// transport drop, so the session must NOT be ended here: ending the SDK half
-			// leaves the two halves on different session keys, the challenge chain dies a
-			// few seconds later, and EAC reports an integrity timeout. Unbind so nothing
-			// late targets the dead transport, and let begin_session_handler keep the
-			// session when the client replays its BeginSession on reconnect.
-			if (!eos_platform::is_platform_created()) {
-				// The first connection of a launch often drops before Create has been
-				// dispatched. There is nothing bound yet, so this is not a failure.
-				PLOGD.printf("Client dropped before the platform was created, nothing to unbind");
-			} else {
-				anticheat_notification::clear_message_to_server_bound();
-				// A tunnel drop, not a shutdown: the client is still running and replays
-				// its BeginSession on reconnect. The websocket layer logged the close.
-				PLOGD.printf("Transport dropped, AntiCheat session kept alive");
-			}
-		}
-
-		if (!was_connected && connected) {
+			log_transport_drop();
+		} else if (!was_connected && connected) {
 			PLOGI.printf("Client connected, resuming EOS loop");
 		}
 		was_connected = connected;
@@ -85,10 +93,7 @@ int bootstrapper::Dummy_WinMain() {
 			&& eos_anticheat::is_session_active();
 		if (nominal != last_nominal) {
 			last_nominal = nominal;
-			PLOGD.printf("Status: connected=%d platform=%d session=%d",
-				connected ? 1 : 0,
-				eos_platform::is_platform_created() ? 1 : 0,
-				eos_anticheat::is_session_active() ? 1 : 0);
+			log_status(connected);
 		}
 
 		Sleep(1000 / 30);  // emulate 30 fps
@@ -106,31 +111,36 @@ int bootstrapper::Dummy_WinMain() {
 	}
 
 	stopped = true;
-	PLOGI.printf("Main loop stopped, returning from WinMain");
+	PLOGI.printf("Main loop stopped, exiting");
+
+	// ExitProcess rather than returning: it runs the atexit handlers and the DLL detach,
+	// and it does not depend on Unity unwinding from a WinMain it never called itself.
+	ExitProcess(0);
 	return 0;
 }
 
 void bootstrapper::hook_winmain() {
 	MH_Initialize();
 
-	HMODULE unityPlayerHandle = GetModuleHandleA("UnityPlayer.dll");
-	if (unityPlayerHandle == nullptr) {
+	const HMODULE unity_player = GetModuleHandleA("UnityPlayer.dll");
+	if (unity_player == nullptr) {
 		PLOGF.printf("Could not find UnityPlayer.dll");
 		return;
 	}
 
-	void* unityMain = GetProcAddress(unityPlayerHandle, "UnityMain");
-	if (unityMain == nullptr) {
+	void* unity_main = GetProcAddress(unity_player, "UnityMain");
+	if (unity_main == nullptr) {
 		PLOGF.printf("Could not resolve UnityMain");
 		return;
 	}
-	PLOGD.printf("UnityPlayer.dll WinMain=%llx", reinterpret_cast<unsigned long long>(unityMain));
+	PLOGD.printf("UnityPlayer.dll WinMain=%llx", reinterpret_cast<unsigned long long>(unity_main));
 
-	void* originalFunc;
-	if (MH_CreateHook(unityMain, &Dummy_WinMain, &originalFunc) != MH_OK || MH_EnableHook(unityMain) != MH_OK) {
+	void* original = nullptr;
+	if (MH_CreateHook(unity_main, &Dummy_WinMain, &original) != MH_OK || MH_EnableHook(unity_main) != MH_OK) {
 		PLOGF.printf("Failed to create hook of UnityMain");
 		return;
 	}
+
 	PLOGI.printf("Created WinMain function hook");
 	PLOGI.printf("Waiting for the main process...");
 }

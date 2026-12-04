@@ -22,10 +22,12 @@ namespace {
 		if (config.contains(flat_key) && config[flat_key].is_number()) {
 			return config[flat_key].get<int>();
 		}
+
 		if (config.contains("ports") && config["ports"].is_object()
 			&& config["ports"].contains(nested_key) && config["ports"][nested_key].is_number()) {
 			return config["ports"][nested_key].get<int>();
 		}
+
 		return fallback;
 	}
 
@@ -65,9 +67,9 @@ namespace {
 		return plog::none;
 	}
 
-	// A killed session leaves the old game alive with 7777 still bound. The new instance
-	// then sits in wait_for_connection() and the game never gets past init, which looks
-	// like VRChat refusing to open until the machine is restarted. Clear the old one.
+	// A killed session can leave the old game alive with 7777 still bound, and the new
+	// instance then sits in wait_for_connection() with no window ever appearing. Clear
+	// the old one instead of asking for a reboot.
 	void terminate_stale_instances() {
 		const DWORD self = GetCurrentProcessId();
 		const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -104,9 +106,9 @@ namespace {
 		}
 	}
 
-	// Runs off the handler thread. The main loop is told to stop and the listener is
-	// closed; then the loop is waited on rather than assumed, because the wineserver
-	// only tears the prefix down on a normal exit and a fixed sleep would race it.
+	// Runs off the handler thread. The loop is told to stop and the listener is closed;
+	// the loop then exits the process itself. TerminateProcess is only the fallback for a
+	// loop that is stuck somewhere the flag cannot reach.
 	DWORD WINAPI shutdown_thread(LPVOID) {
 		bootstrapper::request_shutdown();
 		websocket_server::shutdown();
@@ -119,14 +121,7 @@ namespace {
 		if (!bootstrapper::has_stopped()) {
 			PLOGE.printf("Main loop did not stop, terminating");
 			TerminateProcess(GetCurrentProcess(), 0);
-			return 0;
 		}
-
-		// Unity unwinds from WinMain here. Give the real shutdown a moment, then force it.
-		Sleep(3000);
-
-		PLOGE.printf("Game did not exit after the loop stopped, terminating");
-		TerminateProcess(GetCurrentProcess(), 0);
 		return 0;
 	}
 
@@ -146,10 +141,11 @@ namespace {
 BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
 	forwarder::setup();
 
-	bool isRunningOnGameProcess = GetModuleHandleA(GAME_HANDLE_NAME) != nullptr;
-	if (fdwReason != DLL_PROCESS_ATTACH || !isRunningOnGameProcess) {
+	const bool on_game_process = GetModuleHandleA(GAME_HANDLE_NAME) != nullptr;
+	if (fdwReason != DLL_PROCESS_ATTACH || !on_game_process) {
 		return TRUE;
 	}
+
 	exception_handler::init();
 
 	utils::init_logging("eac-emulator-linux", false);
@@ -175,7 +171,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
 		exit(1);
 	}
 
-	nlohmann::json json = nlohmann::json::parse(config.value());
+	const nlohmann::json json = nlohmann::json::parse(config.value());
 	utils::set_log_level(parse_severity(json));
 
 	terminate_stale_instances();

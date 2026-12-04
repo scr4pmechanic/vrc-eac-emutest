@@ -21,16 +21,22 @@
 #include "../handlers/handler_registry.h"
 #include "hv/WebSocketChannel.h"
 
-std::shared_ptr<hv::WebSocketServer> server;
-std::vector<WebSocketChannelPtr> channels;
-std::mutex channels_mutex, send_mutex, receive_mutex;
-std::condition_variable connection_cv;
-std::mutex connection_mutex;
-std::atomic<bool> has_active_connection = false;
-std::atomic<uint32_t> connection_generation_counter = 0;
-std::vector<std::shared_ptr<packet> > send_queued_packets, receive_queued_packets;
-
 namespace {
+	std::shared_ptr<hv::WebSocketServer> server;
+	std::vector<WebSocketChannelPtr> channels;
+	std::vector<std::shared_ptr<packet>> send_queued_packets;
+	std::vector<std::shared_ptr<packet>> receive_queued_packets;
+
+	std::mutex channels_mutex;
+	std::mutex send_mutex;
+	std::mutex receive_mutex;
+	std::mutex connection_mutex;
+	std::condition_variable connection_cv;
+
+	std::atomic<bool> has_active_connection = false;
+	std::atomic<bool> stopping = false;
+	std::atomic<uint32_t> connection_generation_counter = 0;
+
 	// VRChat raised the accepted anticheat heartbeat floor from ~167 ms (6 Hz) to
 	// 250 ms (4 Hz). Messages arriving faster than the floor are read as an
 	// out-of-cadence client and dropped with "unusual client behavior", so a lone
@@ -46,15 +52,14 @@ namespace {
 	// the warning now only stands for a genuinely dead chain.
 	constexpr auto ANTICHEAT_QUIET_WARN = std::chrono::seconds(60);
 
+	// MelonLoader is still loading assemblies for ~40 s before the EOSSDK shim is even
+	// mapped, so this has to clear that.
+	constexpr auto FIRST_CONNECTION_WAIT = std::chrono::seconds(90);
+
 	// A previous instance killed mid-session can leave the port in TIME_WAIT, and the
 	// startup kill can still be releasing it. Retrying covers both.
 	constexpr int LISTEN_RETRY_COUNT = 30;
 	constexpr auto LISTEN_RETRY_DELAY = std::chrono::seconds(1);
-
-	// How long the main thread waits for the first client before letting the game go on.
-	// MelonLoader is still loading assemblies for ~40 s before the EOSSDK shim is even
-	// mapped, so this has to clear that.
-	constexpr auto FIRST_CONNECTION_WAIT = std::chrono::seconds(90);
 
 	std::chrono::steady_clock::time_point last_anticheat_send;
 	std::chrono::steady_clock::time_point last_anticheat_activity;
@@ -74,19 +79,87 @@ namespace {
 	void note_anticheat_activity() {
 		last_anticheat_activity = std::chrono::steady_clock::now();
 	}
+
+	void on_open(const WebSocketChannelPtr& channel, const HttpRequestPtr&) {
+		// No line here: the bootstrapper owns the connection message.
+		{
+			std::lock_guard lock(channels_mutex);
+			channels.push_back(channel);
+		}
+
+		connection_generation_counter.fetch_add(1);
+		has_active_connection = true;
+
+		// The outage counts as quiet otherwise, and the first warning after a reconnect
+		// would report the entire disconnected span.
+		{
+			std::lock_guard lock(send_mutex);
+			reset_pacing_state();
+		}
+
+		connection_cv.notify_all();
+	}
+
+	void on_close(const WebSocketChannelPtr& channel) {
+		// status is atomic, so it cannot be handed to the variadic logger directly.
+		const int status = static_cast<int>(channel->status.load());
+
+		std::lock_guard channels_lock(channels_mutex);
+		channels.erase(std::remove_if(channels.begin(), channels.end(), [&](const WebSocketChannelPtr& current) {
+			return current == channel;
+		}), channels.end());
+
+		if (!channels.empty()) {
+			PLOGD.printf("Connection closed (status=%d), %zu still open", status, channels.size());
+			return;
+		}
+
+		has_active_connection = false;
+
+		{
+			std::lock_guard lock(send_mutex);
+			send_queued_packets.clear();
+			reset_pacing_state();
+		}
+		{
+			std::lock_guard lock(receive_mutex);
+			receive_queued_packets.clear();
+		}
+
+		// One line for the event, not two.
+		PLOGI.printf("Connection closed (status=%d), waiting for the next client", status);
+	}
+
+	void on_message(const WebSocketChannelPtr&, const std::string& message) {
+		// An exception escaping here unwinds through hv's event loop. Decode in a guard
+		// so a single malformed frame cannot take the connection with it.
+		std::shared_ptr<packet> decoded;
+		try {
+			read_stream stream(message.data(), message.size());
+			decoded = packet_codec::decode(stream);
+			stream.close();
+		} catch (const std::exception& e) {
+			PLOGE.printf("Packet decode threw: %s", e.what());
+			return;
+		}
+
+		if (!decoded) {
+			PLOGF.printf("Invalid packet retrieved");
+			return;
+		}
+
+		std::lock_guard lock(receive_mutex);
+		receive_queued_packets.push_back(decoded);
+	}
 }
 
-// Defined as a member (not a free function in the anonymous namespace): tick()
-// resolves the unqualified call to the class scope, so a free function here would
-// leave the member declared and never defined.
 void websocket_server::watch_anticheat_liveness() {
 	if (!has_active_connection.load() || !eos_anticheat::is_session_active()) {
 		anticheat_quiet = false;
 		return;
 	}
 
-	const auto now = std::chrono::steady_clock::now();
-	const auto quiet_for = now - last_anticheat_activity;
+	const auto quiet_for = std::chrono::steady_clock::now() - last_anticheat_activity;
 
 	if (quiet_for > ANTICHEAT_QUIET_WARN) {
 		if (!anticheat_quiet) {
@@ -94,20 +167,27 @@ void websocket_server::watch_anticheat_liveness() {
 			PLOGW.printf("No AntiCheat traffic for %lld ms while a session is live",
 				static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(quiet_for).count()));
 		}
-	} else if (anticheat_quiet) {
+		return;
+	}
+
+	if (anticheat_quiet) {
 		anticheat_quiet = false;
 		PLOGD.printf("AntiCheat traffic resumed");
 	}
 }
 
 void websocket_server::note_session_boundary() {
-	// Guarded by send_mutex because it mutates the pacing state that performSend
-	// owns. Handlers run from performReceive, which never holds it.
-	std::lock_guard send_lock(send_mutex);
+	// Guarded by send_mutex because it mutates the pacing state that performSend owns.
+	// Handlers run from performReceive, which never holds it.
+	std::lock_guard lock(send_mutex);
 	reset_pacing_state();
 }
 
 void websocket_server::shutdown() {
+	// Set before stopping so the launch loop knows a returned run() was intentional and
+	// does not log a retry for it.
+	stopping = true;
+
 	// Stop first: it shuts the listener down and joins its threads, which releases the
 	// port. The join can block on a dead tunnel, which is why the console handler
 	// terminates from a separate thread rather than waiting on this.
@@ -119,13 +199,11 @@ void websocket_server::shutdown() {
 		std::lock_guard lock(channels_mutex);
 		channels.clear();
 	}
-
 	{
 		std::lock_guard lock(send_mutex);
 		send_queued_packets.clear();
 		reset_pacing_state();
 	}
-
 	{
 		std::lock_guard lock(receive_mutex);
 		receive_queued_packets.clear();
@@ -138,99 +216,43 @@ void websocket_server::shutdown() {
 void websocket_server::run_server(int port) {
 	hv::WebSocketService service;
 
-	// The EAC stream is bursty and goes quiet between challenges, and the client
-	// talks to us over a tunnel. Without pings the idle close kills a healthy
-	// connection mid-session; each of those restarts the EAC challenge for nothing.
+	// The EAC stream is bursty and goes quiet between challenges, and the client talks
+	// to us over a tunnel. Without pings the idle close kills a healthy connection
+	// mid-session; each of those restarts the EAC challenge for nothing.
 	service.ping_interval = 15000;
-
-	service.onopen = [&](const WebSocketChannelPtr& channel, const HttpRequestPtr& req) {
-		// No line here: the bootstrapper owns the connection message.
-		{
-			std::lock_guard lock(channels_mutex);
-			channels.push_back(channel);
-		}
-
-		connection_generation_counter.fetch_add(1);
-		has_active_connection = true;
-		// The outage counts as quiet otherwise, and the first warning after a
-		// reconnect reports the entire disconnected span.
-		{
-			std::lock_guard send_lock(send_mutex);
-			reset_pacing_state();
-		}
-		connection_cv.notify_all();
-	};
-	service.onclose = [&](const WebSocketChannelPtr& channel) {
-		// status is atomic, so it cannot be handed to the variadic logger directly.
-		const int status = static_cast<int>(channel->status.load());
-
-		std::lock_guard channels_lock(channels_mutex);
-		channels.erase(std::remove_if(channels.begin(), channels.end(), [&](const WebSocketChannelPtr& current) {
-			return current == channel;
-		}), channels.end());
-		if (!channels.empty()) {
-			PLOGD.printf("Connection closed (status=%d), %zu still open", status, channels.size());
-			return;
-		}
-
-		has_active_connection = false;
-		{
-			std::lock_guard send_lock(send_mutex);
-			send_queued_packets.clear();
-			reset_pacing_state();
-		}
-		{
-			std::lock_guard receive_lock(receive_mutex);
-			receive_queued_packets.clear();
-		}
-		// One line for the event, not two.
-		PLOGI.printf("Connection closed (status=%d), waiting for the next client", status);
-	};
-	service.onmessage = [](const WebSocketChannelPtr& channel, const std::string& msg) {
-		// An exception escaping here unwinds through hv's event loop. Decode in a
-		// guard so a single malformed frame cannot take the connection with it.
-		std::shared_ptr<packet> packet;
-		try {
-			read_stream stream(msg.data(), msg.size());
-			packet = packet_codec::decode(stream);
-			stream.close();
-		} catch (const std::exception& e) {
-			PLOGE.printf("Packet decode threw: %s", e.what());
-			return;
-		}
-
-		if (!packet) {
-			PLOGF.printf("Invalid packet retrieved");
-			return;
-		}
-
-		std::lock_guard lock(receive_mutex);
-		receive_queued_packets.push_back(packet);
-	};
+	service.onopen = on_open;
+	service.onclose = on_close;
+	service.onmessage = on_message;
 
 	server = std::make_shared<hv::WebSocketServer>(&service);
- 	server->setHost();
- 	server->setPort(port);
+	server->setHost();
+	server->setPort(port);
 	// SO_REUSEADDR is already on: hv::ServerBase::reuse_addr defaults to 1, so a socket
 	// left in TIME_WAIT by a previous instance does not refuse the rebind.
- 	server->setThreadNum(4);
- 	server->run();
+	server->setThreadNum(4);
+	server->run();
 }
 
 void websocket_server::launch(int port) {
 	PLOGI.printf("Starting server on %d", port);
+
 	std::thread([port]() {
-		for (int attempt = 0; attempt < LISTEN_RETRY_COUNT; ++attempt) {
+		for (int attempt = 0; attempt < LISTEN_RETRY_COUNT && !stopping.load(); ++attempt) {
 			run_server(port);
-			// run() only returns on a stop, so a clean exit ends the retries.
-			if (has_active_connection.load()) {
+
+			// A stopped server returns from run() too, so stopping ends the retries.
+			if (stopping.load() || has_active_connection.load()) {
 				return;
 			}
-			PLOGE.printf("Listen on %d did not come up, retrying in %llds",
+
+			PLOGW.printf("Listen on %d did not come up, retrying in %llds",
 				port, static_cast<long long>(LISTEN_RETRY_DELAY.count()));
 			std::this_thread::sleep_for(LISTEN_RETRY_DELAY);
 		}
-		PLOGE.printf("Giving up on port %d after %d attempts", port, LISTEN_RETRY_COUNT);
+
+		if (!stopping.load()) {
+			PLOGE.printf("Giving up on port %d after %d attempts", port, LISTEN_RETRY_COUNT);
+		}
 	}).detach();
 
 	PLOGI.printf("Waiting for a connection...");
@@ -273,31 +295,31 @@ void websocket_server::tick() {
 void websocket_server::performSend() {
 	std::vector<WebSocketChannelPtr> channels_snapshot;
 	{
-		std::lock_guard channels_lock(channels_mutex);
+		std::lock_guard lock(channels_mutex);
 		channels_snapshot = channels;
 	}
 
 	std::lock_guard send_lock(send_mutex);
 
-	// The queue drains every tick but is empty on most of them; skipping the walk
-	// keeps idle cost flat.
+	// The queue drains every tick but is empty on most of them; skipping the walk keeps
+	// idle cost flat.
 	if (send_queued_packets.empty()) {
 		return;
 	}
 
 	const auto now = std::chrono::steady_clock::now();
-	std::vector<std::shared_ptr<packet> > deferred_packets;
-	std::vector<std::shared_ptr<packet> > requeued_packets;
+	std::vector<std::shared_ptr<packet>> deferred_packets;
+	std::vector<std::shared_ptr<packet>> requeued_packets;
 	bool transport_down = false;
 
 	// Per-id counts for the single summary line at the end. One line per packet was
 	// ~410 lines in a 12 minute session and said nothing the count does not.
 	std::map<int, int> sent_counts;
 
-	// Count first. EAC does not emit at 4 Hz: its handshake lands as one burst, and
-	// a burst has to go out whole or the peer sees a hole in the sequence and the
-	// challenge never validates. Only a lone trailing message is a heartbeat, and
-	// that is the only thing the 250 ms floor is actually about.
+	// Count first. EAC does not emit at 4 Hz: its handshake lands as one burst, and a
+	// burst has to go out whole or the peer sees a hole in the sequence and the
+	// challenge never validates. Only a lone trailing message is a heartbeat, and that
+	// is the only thing the 250 ms floor is actually about.
 	size_t pending_anticheat = 0;
 	for (const auto& queued : send_queued_packets) {
 		if (is_anticheat(queued)) {
@@ -322,13 +344,13 @@ void websocket_server::performSend() {
 
 		int delivered = 0;
 		write_stream stream = packet_codec::encode(packet);
-		auto buf = stream.as_buffer();
-		for (auto channel : channels_snapshot) {
-			if (channel->send(static_cast<char*>(buf.data), static_cast<int>(buf.size), WS_OPCODE_BINARY) > 0) {
+		auto buffer = stream.as_buffer();
+		for (const auto& channel : channels_snapshot) {
+			if (channel->send(static_cast<char*>(buffer.data), static_cast<int>(buffer.size), WS_OPCODE_BINARY) > 0) {
 				++delivered;
 			}
 		}
-		buf.free();
+		buffer.free();
 
 		if (delivered == 0 && !channels_snapshot.empty()) {
 			// The channel died between the snapshot and this send. Losing an anticheat
@@ -350,9 +372,7 @@ void websocket_server::performSend() {
 	if (deferred_packets.size() > MAX_DEFERRED_ANTICHEAT) {
 		const size_t dropped = deferred_packets.size() - MAX_DEFERRED_ANTICHEAT;
 		PLOGW.printf("Anticheat backlog over cap, dropping %d stale packet(s)", static_cast<int>(dropped));
-		deferred_packets.erase(
-			deferred_packets.begin(),
-			deferred_packets.begin() + dropped);
+		deferred_packets.erase(deferred_packets.begin(), deferred_packets.begin() + dropped);
 	}
 
 	if (!sent_counts.empty()) {
@@ -380,7 +400,7 @@ void websocket_server::performSend() {
 void websocket_server::performReceive() {
 	// Swap the batch out instead of holding receive_mutex across the handlers. A
 	// handler that blocks would otherwise stall the websocket thread's onmessage.
-	std::vector<std::shared_ptr<packet> > pending_packets;
+	std::vector<std::shared_ptr<packet>> pending_packets;
 	{
 		std::lock_guard lock(receive_mutex);
 		pending_packets.swap(receive_queued_packets);
