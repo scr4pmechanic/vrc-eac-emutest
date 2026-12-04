@@ -4,6 +4,7 @@
 #include <plog/Log.h>
 
 #include "../emulator_client.h"
+#include "common/utils.h"
 #include "common/eos/eos_api.h"
 #include "common/eos/eos_platform_types.h"
 #include "common/protocol/packets/create_platform_packet.h"
@@ -56,6 +57,11 @@ void replay_platform_create_if_needed() {
 
 EOS_DECLARE_FUNC(EOS_HPlatform)
 DummyEOS_Platform_Create(EOS_Platform_Options* options) {
+	// The game reaches here only after the runtime is up, so this is the first point the
+	// loader logger can actually be resolved. Everything logged from DllMain onwards is
+	// replayed through it here.
+	utils::bind_melon_logger();
+
 	if (options == nullptr) {
 		PLOGE.printf("EOS_Platform_Create called without options");
 		return 0;

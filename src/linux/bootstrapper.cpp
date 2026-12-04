@@ -30,22 +30,33 @@ namespace {
 	// 30 fps. Integer division truncates 33.33 to 33, which is the frame the loop wants.
 	constexpr DWORD FRAME_MS = 1000 / 30;
 
-	// Falling edge only. The game's EAC client keeps its session across a transport
-	// drop, so the session must NOT be ended here: ending the SDK half leaves the two
-	// halves on different session keys, the challenge chain dies a few seconds later,
-	// and EAC reports an integrity timeout. Unbind so nothing late targets the dead
-	// transport, and let begin_session_handler keep the session when the client replays
-	// its BeginSession on reconnect.
-	void log_transport_drop() {
+	// Without a transport nothing can reach the EAC backend, so the session, the outbound
+	// binding and the platform all go. Keeping them running left the SDK ticking against
+	// a dead socket for the whole outage and handed the next client a session whose peer
+	// had already gone, which is what produced the integrity failures after a relaunch.
+	// The next client replays EOS_Initialize and EOS_Platform_Create, so it rebuilds.
+	void teardown_eos() {
 		if (!eos_platform::is_platform_created()) {
 			// The first connection of a launch often drops before Create has been
-			// dispatched. There is nothing bound yet, so this is not a failure.
-			PLOGD.printf("Client dropped before the platform was created, nothing to unbind");
+			// dispatched. There is nothing bound or created yet, so this is not a failure.
+			PLOGD.printf("Client dropped before the platform was created, nothing to tear down");
 			return;
 		}
 
 		anticheat_notification::clear_message_to_server_bound();
-		PLOGD.printf("Transport dropped, AntiCheat session kept alive");
+
+		const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
+		if (anticheat_interface != 0 && eos_anticheat::is_session_active()) {
+			EOS_AntiCheatClient_EndSessionOptions options{};
+			options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
+			const auto result = eos_anticheat::end_session(anticheat_interface, options);
+			if (result != EOS_Success) {
+				PLOGD.printf("Teardown EndSession returned %d", result);
+			}
+		}
+
+		eos_platform::release_platform();
+		PLOGI.printf("Client gone, AntiCheat session and platform released");
 	}
 
 	void log_status(bool connected) {
@@ -84,7 +95,7 @@ int bootstrapper::Dummy_WinMain() {
 		const bool connected = websocket_server::has_connection();
 
 		if (was_connected && !connected) {
-			log_transport_drop();
+			teardown_eos();
 		} else if (!was_connected && connected) {
 			PLOGI.printf("Client connected, resuming EOS loop");
 		}
@@ -105,9 +116,8 @@ int bootstrapper::Dummy_WinMain() {
 			websocket_server::tick();
 		}
 
-		// Keep ticking the platform through the outage. Blocking in
-		// wait_for_connection() starved EOS of ticks for the entire disconnect, so its
-		// messaging stack timed out and came back in a storm of failed handshakes.
+		// The platform only exists while a client does, so this is idle during an outage
+		// instead of pumping a session nobody can talk to.
 		if (eos::is_eos_initialized() && eos_platform::is_platform_created()) {
 			eos_platform::tick();
 		}
@@ -153,6 +163,7 @@ void bootstrapper::hook_winmain() {
 }
 
 void bootstrapper::main(int tcp_port, int http_port) {
+	// The parameters shadow the statics, so this has to run before they are read.
 	bootstrapper::tcp_port = tcp_port;
 	bootstrapper::http_port = http_port;
 

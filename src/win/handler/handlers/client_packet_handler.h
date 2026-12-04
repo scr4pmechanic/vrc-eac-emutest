@@ -33,6 +33,8 @@ public:
 
 	static void replay_notify_message_to_server_bindings();
 
+	static void remove_notify_message_to_server();
+
 private:
 	void handle_handshake(std::shared_ptr<packet> packet);
 

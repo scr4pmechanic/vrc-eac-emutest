@@ -62,6 +62,12 @@ namespace {
 	constexpr int LISTEN_RETRY_COUNT = 30;
 	constexpr auto LISTEN_RETRY_DELAY = std::chrono::seconds(1);
 
+	// libhv closes as soon as now - last_pong_time passes this, with no tolerance, and
+	// the same value is the ping cadence. The client runs the matching interval. 15 s
+	// was tight enough that one slow round trip over the tunnel killed a healthy
+	// connection, and every one of those restarts the EAC challenge for nothing.
+	constexpr int PING_INTERVAL_MS = 60000;
+
 	// Every field is guarded by send_mutex. They were separate globals before, and
 	// the liveness watch read them without the lock while the send path wrote them.
 	struct pacing_state {
@@ -230,8 +236,9 @@ void websocket_server::run_server(int port) {
 
 	// The EAC stream is bursty and goes quiet between challenges, and the client talks
 	// to us over a tunnel. Without pings the idle close kills a healthy connection
-	// mid-session; each of those restarts the EAC challenge for nothing.
-	service.ping_interval = 15000;
+	// mid-session; with a tight deadline a single late pong does the same. The client
+	// runs the matching interval and both sides auto-pong.
+	service.ping_interval = PING_INTERVAL_MS;
 	service.onopen = on_open;
 	service.onclose = on_close;
 	service.onmessage = on_message;

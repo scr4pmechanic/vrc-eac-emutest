@@ -125,3 +125,8 @@ void client_packet_handler::send_packet(std::shared_ptr<packet> packet) {
 		ptr->send_packet(std::move(packet));
 	}
 }
+
+void client_packet_handler::remove_notify_message_to_server() {
+	std::lock_guard lock(notify_message_to_server_callbacks_mutex);
+	notify_message_to_server_callbacks.clear();
+}

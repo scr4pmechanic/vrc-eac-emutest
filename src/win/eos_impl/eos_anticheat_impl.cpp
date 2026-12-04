@@ -22,15 +22,25 @@
 #include "../handler/handlers/client_packet_handler.h"
 
 namespace {
+	// eos_general_types.h only carries the result codes this project uses. EOS_NotFound
+	// is the documented "no violation" answer from PollStatus.
+	constexpr EOS_EResult RESULT_NOT_FOUND = 12;
+
 	std::mutex session_state_mutex;
 	bool has_active_session = false;
 	int32_t last_begin_api_version = 0;
 	EOS_ProductUserId last_begin_user_id = 0;
 	EOS_EAntiCheatClientMode last_begin_mode = 0;
 
-	// The game drives EndSession/BeginSession itself on a world switch, so recreating
-	// on every connect duplicates that. Only a session that was alive when the
-	// transport dropped needs one.
+	// Separate from has_active_session on purpose. has_active_session only describes the
+	// current process, and a relaunch starts with it false while the Linux side is still
+	// holding the session the previous process left behind. ever_begun survives EndSession
+	// so a drop still queues a recreate in that state; otherwise the client replays
+	// nothing and the server keeps a session nobody re-handshook for.
+	std::atomic<bool> has_ever_begun = false;
+
+	// Only a session that was actually started needs replacing. Set on a drop, consumed
+	// by the reconnect path so a world switch, which reconnects nothing, does not.
 	std::atomic<bool> session_needs_recreate = false;
 
 	struct integrity_violation_registration {
@@ -122,6 +132,7 @@ DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient, const EOS_AntiCheatC
 		last_begin_user_id = options->LocalUserId;
 		last_begin_mode = options->Mode;
 	}
+	has_ever_begun.store(true);
 	// The game asked for a session itself, so a pending recreate is redundant.
 	session_needs_recreate.store(false);
 
@@ -141,6 +152,8 @@ DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient, const EOS_AntiCheatCli
 	}
 	session_needs_recreate.store(false);
 
+	// has_ever_begun stays set: if the transport drops between this EndSession and the
+	// game's next BeginSession, the reconnect still has parameters to replay.
 	return EOS_Success;
 }
 
@@ -163,12 +176,100 @@ DummyEOS_AntiCheatClient_ReceiveMessageFromServer(EOS_HAntiCheatClient, const EO
 	return EOS_Success;
 }
 
+// PollStatus is how the game asks whether a violation has been recorded: EOS_Success
+// when one has, EOS_NotFound otherwise. As a void stub it returned whatever was left in
+// EAX, so the answer was effectively random and a healthy session was reported as
+// "anticheat integrity could not be verified". Nothing feeds a violation in here yet,
+// so the honest answer is always "none".
+//
+// The SDK types are not mirrored in this project, so the enum out-parameter is an int
+// (identical ABI) and the options struct stays opaque.
+EOS_DECLARE_FUNC(EOS_EResult)
+DummyEOS_AntiCheatClient_PollStatus(EOS_HAntiCheatClient, const void*, int* out_violation_type, char* out_message) {
+	if (out_violation_type != nullptr) {
+		*out_violation_type = 0;
+	}
+	if (out_message != nullptr) {
+		out_message[0] = '\0';
+	}
+	return RESULT_NOT_FOUND;
+}
+
+// The SDK types for these are not mirrored here, so the out-parameters are taken as
+// opaque pointers or ints; all of them are ABI-identical to the real declarations.
+EOS_DECLARE_FUNC(EOS_EResult)
+DummyEOS_AntiCheatClient_GetSystemRequirementStatus(EOS_HAntiCheatClient, const void*) {
+	PLOGV.printf("GetSystemRequirementStatus -> Required");
+	// EOS_ACSR_Required. As a stub this returned whatever was in EAX, and 0 is
+	// NotSupported, which reads as "anticheat unavailable".
+	return static_cast<EOS_EResult>(1);
+}
+
+EOS_DECLARE_FUNC(void)
+DummyEOS_AntiCheatClient_RemoveNotifyMessageToServer(EOS_HAntiCheatClient, EOS_NotificationId id) {
+	PLOGD.printf("RemoveNotifyMessageToServer: id=%llu", static_cast<unsigned long long>(id));
+	client_packet_handler::remove_notify_message_to_server();
+}
+
+EOS_DECLARE_FUNC(unsigned int)
+DummyEOS_AntiCheatClient_GetProtectMessageOutputLength(EOS_HAntiCheatClient, const void* options, unsigned int out_length_bytes) {
+	// options is EOS_AntiCheatClient_GetProtectMessageOutputLengthOptions
+	// { ApiVersion, DataLengthBytes } - the length is the second field.
+	struct length_options { int api_version; unsigned int data_length_bytes; };
+	const auto* typed = static_cast<const length_options*>(options);
+	const unsigned int length = typed != nullptr ? typed->data_length_bytes : out_length_bytes;
+	PLOGV.printf("GetProtectMessageOutputLength -> %u", length);
+	return length;
+}
+
+EOS_DECLARE_FUNC(EOS_EResult)
+DummyEOS_AntiCheatClient_ProtectMessage(EOS_HAntiCheatClient, const void* options, void* out_buffer, unsigned int* out_bytes_written) {
+	// options is EOS_AntiCheatClient_ProtectMessageOptions
+	// { ApiVersion, Data, DataLengthBytes, OutBufferSizeBytes }.
+	struct protect_options { int api_version; const void* data; unsigned int data_length_bytes; unsigned int out_buffer_size_bytes; };
+	const auto* typed = static_cast<const protect_options*>(options);
+	if (typed == nullptr || typed->data == nullptr || out_buffer == nullptr || out_bytes_written == nullptr) {
+		return eos_result::InvalidParameters;
+	}
+
+	if (typed->data_length_bytes > typed->out_buffer_size_bytes) {
+		return eos_result::InvalidParameters;
+	}
+
+	// Passthrough: the protection layer is not emulated, so the payload is copied
+	// verbatim and the written length matches the input.
+	std::memcpy(out_buffer, typed->data, typed->data_length_bytes);
+	*out_bytes_written = typed->data_length_bytes;
+	PLOGV.printf("ProtectMessage passthrough: %u byte(s)", typed->data_length_bytes);
+	return EOS_Success;
+}
+
+EOS_DECLARE_FUNC(EOS_EResult)
+DummyEOS_AntiCheatClient_UnprotectMessage(EOS_HAntiCheatClient, const void* options, void* out_buffer, unsigned int* out_bytes_written) {
+	// options is EOS_AntiCheatClient_UnprotectMessageOptions
+	// { ApiVersion, Data, DataLengthBytes, OutBufferSizeBytes }.
+	struct unprotect_options { int api_version; const void* data; unsigned int data_length_bytes; unsigned int out_buffer_size_bytes; };
+	const auto* typed = static_cast<const unprotect_options*>(options);
+	if (typed == nullptr || typed->data == nullptr || out_buffer == nullptr || out_bytes_written == nullptr) {
+		return eos_result::InvalidParameters;
+	}
+
+	if (typed->data_length_bytes > typed->out_buffer_size_bytes) {
+		return eos_result::InvalidParameters;
+	}
+
+	std::memcpy(out_buffer, typed->data, typed->data_length_bytes);
+	*out_bytes_written = typed->data_length_bytes;
+	PLOGV.printf("UnprotectMessage passthrough: %u byte(s)", typed->data_length_bytes);
+	return EOS_Success;
+}
+
 void anticheat_session_lost_on_disconnect() {
-	{
-		std::lock_guard lock(session_state_mutex);
-		if (!has_active_session) {
-			return;
-		}
+	// Gate on ever_begun, not has_active_session. A relaunch starts with no active
+	// session while the server is still holding the one the last process left, and
+	// that is exactly the case that has to be replaced.
+	if (!has_ever_begun.load()) {
+		return;
 	}
 
 	session_needs_recreate.store(true);
@@ -181,7 +282,7 @@ void recreate_anticheat_session_if_needed() {
 	EOS_EAntiCheatClientMode mode;
 	{
 		std::lock_guard lock(session_state_mutex);
-		if (!has_active_session) {
+		if (!has_ever_begun.load()) {
 			return;
 		}
 		api_version = last_begin_api_version;
@@ -201,10 +302,14 @@ void recreate_anticheat_session_if_needed() {
 
 	PLOGW.printf("Recreating AntiCheat session after a transport drop...");
 
-	// The socket dropped, so the SDK-side session is already gone and sending
-	// EndSession here only yields "No session is active". Rebind and begin directly;
-	// begin_session_handler's EndSession->BeginSession recovery covers the case where
-	// the SDK still holds a live session.
+	// End first. The EAC backend dropped the socket with us, so both halves are stale;
+	// a bare BeginSession would leave the remote session and the local bookkeeping
+	// disagreeing about whether anything is running. The Linux side restarts on the
+	// begin regardless, and this keeps the two ends in step when the begin is delayed.
+	auto end_packet = std::make_shared<end_session_packet>();
+	end_packet->options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
+	send(end_packet);
+
 	client_packet_handler::replay_notify_message_to_server_bindings();
 
 	auto begin_packet = std::make_shared<begin_session_packet>();

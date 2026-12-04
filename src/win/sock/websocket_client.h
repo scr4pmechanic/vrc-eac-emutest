@@ -14,6 +14,11 @@ class websocket_client {
 
 	std::atomic<bool> connected = false;
 
+	// Live sockets, not a bool. libhv can have a new connection open before the old
+	// one's close event is delivered, and a stale close must not mark the transport
+	// down while a working channel exists.
+	std::atomic<int> live_connections = 0;
+
 	void handle_receive(std::string const& msg);
 
 public:

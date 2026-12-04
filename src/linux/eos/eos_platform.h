@@ -9,6 +9,10 @@ class eos_platform {
 public:
 	static void create_platform(EOS_Platform_Options const& options);
 
+	// Releases the platform and clears the created flag, so the next Create rebuilds it.
+	// Safe to call when nothing was created.
+	static void release_platform();
+
 	static void tick();
 
 	static EOS_HConnect get_connect_interface();

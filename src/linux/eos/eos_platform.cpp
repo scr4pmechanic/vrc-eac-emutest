@@ -53,6 +53,28 @@ void eos_platform::create_platform(EOS_Platform_Options const& options) {
 	PLOGI.printf("Platform Created: product_id=%s, client_id=%s", options.ProductId, options.ClientCredentials.ClientId);
 }
 
+void eos_platform::release_platform() {
+	if (!platform_created) {
+		return;
+	}
+
+	using EOS_Platform_Release = void(EOS_CALL*)(EOS_HPlatform);
+	static auto eos_platform_release = reinterpret_cast<EOS_Platform_Release>(
+		eos_utils::get_eos_proc_addr("EOS_Platform_Release"));
+	if (!eos_platform_release) {
+		PLOGF.printf("Could not resolve EOS_Platform_Release");
+		return;
+	}
+
+	if (platform_handle != 0) {
+		eos_platform_release(platform_handle);
+	}
+
+	platform_handle = 0;
+	platform_created = false;
+	PLOGD.printf("Platform released");
+}
+
 void eos_platform::tick() {
 	using EOS_Platform_Tick = void(EOS_CALL*)(EOS_HPlatform);
 	static auto eos_platform_tick = reinterpret_cast<EOS_Platform_Tick>(

@@ -49,6 +49,8 @@ namespace {
 	const void* error_method = nullptr;
 	bool bound = false;
 
+	const char* failure = "not attempted";
+
 	template <typename T>
 	bool resolve(HMODULE module, T& target, const char* name) {
 		target = reinterpret_cast<T>(GetProcAddress(module, name));
@@ -122,10 +124,11 @@ namespace {
 	bool resolve_api() {
 		const auto game_assembly = GetModuleHandleA("GameAssembly.dll");
 		if (game_assembly == nullptr) {
+			failure = "GameAssembly.dll not mapped";
 			return false;
 		}
 
-		return resolve(game_assembly, api.domain_get, "il2cpp_domain_get")
+		const bool resolved = resolve(game_assembly, api.domain_get, "il2cpp_domain_get")
 			&& resolve(game_assembly, api.thread_attach, "il2cpp_thread_attach")
 			&& resolve(game_assembly, api.domain_get_assemblies, "il2cpp_domain_get_assemblies")
 			&& resolve(game_assembly, api.assembly_get_image, "il2cpp_assembly_get_image")
@@ -140,6 +143,27 @@ namespace {
 			&& resolve(game_assembly, api.string_new, "il2cpp_string_new")
 			&& resolve(game_assembly, api.object_new, "il2cpp_object_new")
 			&& resolve(game_assembly, api.runtime_invoke, "il2cpp_runtime_invoke");
+
+		if (!resolved) {
+			failure = "il2cpp exports missing from GameAssembly.dll";
+		}
+		return resolved;
+	}
+
+	// The managed assembly is only ever named MelonLoader.dll; matching loosely covers a
+	// suffix or a case change without picking up an unrelated image.
+	bool is_loader_image(const char* name) {
+		if (name == nullptr) {
+			return false;
+		}
+
+		const auto length = std::strlen(name);
+		if (length < 15) {
+			return false;
+		}
+
+		return _strnicmp(name, "MelonLoader", 11) == 0
+			&& _stricmp(name + length - 4, ".dll") == 0;
 	}
 
 	// MelonLogger.Instance(string) - the loader then prints its own [eac-emu] section
@@ -171,6 +195,10 @@ bool melon_log::is_bound() {
 	return bound;
 }
 
+const char* melon_log::last_failure() {
+	return failure;
+}
+
 bool melon_log::bind() {
 	if (bound) {
 		return true;
@@ -178,6 +206,7 @@ bool melon_log::bind() {
 
 	instance = nullptr;
 	msg_method = warning_method = error_method = nullptr;
+	failure = "unset";
 
 	if (!resolve_api()) {
 		return false;
@@ -185,6 +214,7 @@ bool melon_log::bind() {
 
 	domain = api.domain_get();
 	if (domain == nullptr) {
+		failure = "Il2Cpp domain not initialised yet";
 		return false;
 	}
 
@@ -195,6 +225,7 @@ bool melon_log::bind() {
 	size_t count = 0;
 	const auto assemblies = api.domain_get_assemblies(domain, &count);
 	if (assemblies == nullptr || count == 0) {
+		failure = "domain has no assemblies";
 		return false;
 	}
 
@@ -206,22 +237,24 @@ bool melon_log::bind() {
 			continue;
 		}
 
-		const auto name = api.image_get_name(image);
-		if (name == nullptr || _stricmp(name, "MelonLoader.dll") != 0) {
+		if (!is_loader_image(api.image_get_name(image))) {
 			continue;
 		}
 
 		logger_class = api.class_from_name(image, "MelonLoader", "MelonLogger");
 
-		// Nested types carry the bare name in metadata; both shapes are tried.
-		instance_class = api.class_from_name(image, "MelonLoader", "Instance");
+		// Nested types are addressed by their metadata name, which keeps the enclosing
+		// type as a slash-separated prefix. Only "Instance" was tried before, so this
+		// never resolved and every record went through the static class with no section.
+		instance_class = api.class_from_name(image, "MelonLoader", "MelonLogger/Instance");
 		if (instance_class == nullptr) {
-			instance_class = api.class_from_name(image, "MelonLoader", "MelonLogger.Instance");
+			instance_class = api.class_from_name(image, "MelonLoader", "Instance");
 		}
 		break;
 	}
 
 	if (logger_class == nullptr) {
+		failure = "MelonLoader.MelonLogger not found";
 		return false;
 	}
 
@@ -248,10 +281,12 @@ bool melon_log::bind() {
 	}
 
 	if (msg_method == nullptr || warning_method == nullptr || error_method == nullptr) {
+		failure = "Msg/Warning/Error signature changed";
 		return false;
 	}
 
 	bound = true;
+	failure = "bound";
 	return true;
 }
 
@@ -291,8 +326,9 @@ void melon_log::write(plog::Severity severity, const char* function, const std::
 	api.runtime_invoke(method, instance, args, &exception);
 
 	if (exception != nullptr) {
-		// The signature moved. Drop the binding; the router retries and rebinds.
+		// The signature moved. Drop the binding; the caller retries and rebinds.
 		bound = false;
 		instance = nullptr;
+		failure = "runtime_invoke threw";
 	}
 }

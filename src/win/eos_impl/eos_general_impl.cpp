@@ -17,6 +17,7 @@
 #include "common/eos/eos_api.h"
 #include "common/eos/eos_general_types.h"
 #include "common/protocol/packets/initialize_eos_packet.h"
+#include "common/utils.h"
 
 // Windows.h defines min() and max() as macros, which turn std::min( into std::(
 // and fail to parse. Undefining them is cheaper than parenthesising every use.
@@ -101,6 +102,11 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 		system("pause");
 		exit(1);
 	}
+	
+	// The game reaches here only after the runtime is up, so this is the first point the
+	// loader logger can actually be resolved. Everything logged from DllMain onwards is
+	// replayed through it here.
+	utils::bind_melon_logger();
 
 	auto packet = std::make_shared<initialize_eos_packet>();
 	packet->api_version = options->ApiVersion;

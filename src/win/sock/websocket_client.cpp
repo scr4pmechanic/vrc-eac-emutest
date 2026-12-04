@@ -16,6 +16,15 @@
 
 #pragma warning(pop)
 
+namespace {
+	// libhv closes the moment now - last_pong_time exceeds this, with no tolerance, and
+	// the interval is both the ping cadence and the deadline. At 15 s a single late pong
+	// over the tunnel killed a healthy socket ("websocket no pong!" in libhv's log),
+	// which then churned the whole anticheat session on every reconnect. The deadline
+	// has to be loose enough to survive one slow round trip.
+	constexpr int PING_INTERVAL_SECONDS = 60;
+}
+
 void websocket_client::handle_receive(std::string const& msg) {
 	read_stream stream(msg.data(), msg.size());
 	auto packet = packet_codec::decode(stream);
@@ -45,13 +54,14 @@ void websocket_client::run(std::string const& server_address, int port) {
 	PLOGI.printf("Connecting to the server: %s", ws_address.c_str());
 
 	// connected is raised before on_connected() so nothing queues into a dead channel,
-	// and dropped the moment the transport goes away so the sender holds instead of
+	// and dropped only when the last socket is gone so the sender holds instead of
 	// discarding. EOS_Initialize opens this socket and returns immediately; the game
 	// calls EOS_Platform_Create microseconds later.
 	//
 	// The lambdas capture `this`, not `&`: ws_address is local to this call and the
 	// callbacks outlive it.
 	client.onopen = [this]() {
+		live_connections.fetch_add(1);
 		connected.store(true);
 		PLOGD.printf("Connection established");
 		if (handler != nullptr) {
@@ -59,6 +69,21 @@ void websocket_client::run(std::string const& server_address, int port) {
 		}
 	};
 	client.onclose = [this]() {
+		// libhv reconnects on its own and the replacement can be open before the dying
+		// socket reports its close. Treating every close as a drop left the sender
+		// parked against a live connection and every anticheat message stuck in the
+		// queue, which reads as an anticheat that never comes back.
+		int remaining = live_connections.fetch_sub(1) - 1;
+		if (remaining < 0) {
+			live_connections.store(0);
+			remaining = 0;
+		}
+
+		if (remaining > 0) {
+			PLOGD.printf("Stale connection closed, %d still open", remaining);
+			return;
+		}
+
 		connected.store(false);
 		// A live session is now orphaned on the Linux side. Queue the recreate so it
 		// only happens for a real drop, not for a world switch.
@@ -77,9 +102,9 @@ void websocket_client::run(std::string const& server_address, int port) {
 	reconn.min_delay = 250;
 	client.setReconnect(&reconn);
 
-	// Keep the connection from going idle-stale. This libhv revision has no
-	// setPingTimeout on WebSocketClient, so the interval alone is used.
-	client.setPingInterval(15);
+	// Keeps the tunnel from going idle-stale. The server runs the same interval, and
+	// both auto-pong, so this is only a deadline on the peer's reply.
+	client.setPingInterval(PING_INTERVAL_SECONDS);
 
 	client.open(ws_address.c_str());
 }

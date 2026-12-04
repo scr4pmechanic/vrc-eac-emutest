@@ -18,9 +18,9 @@ namespace {
 		return options;
 	}
 
-	// Connection generation of the last BeginSession we handled. The first
-	// BeginSession on a new connection is the client replaying the session that is
-	// already running, not the game asking for a fresh one.
+	// Connection generation of the last BeginSession we handled. A BeginSession that
+	// opens a new generation is either the client replaying after a transport drop or
+	// the game asking again while the previous session is still live on this side.
 	uint32_t last_begin_generation = 0;
 }
 
@@ -47,30 +47,18 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	const bool first_on_connection = generation != last_begin_generation;
 	last_begin_generation = generation;
 
-	// The socket dropped but the game never tore its EAC client down, so the session
-	// on this side is still the one it is talking to. Restarting it here would hand
-	// the two halves different session keys and the challenge chain dies a few seconds
-	// later, which EAC reports as an integrity timeout. Re-arm the outbound binding
-	// and leave the session alone.
-	if (first_on_connection && eos_anticheat::is_session_active()) {
-		anticheat_notification::ensure_message_to_server_bound(anticheat_interface, EOS_ANTICHEATCLIENT_ADDNOTIFYMESSAGETOSERVER_API_LATEST);
-		// The client is about to re-handshake on the new socket, so the idle interval
-		// measured against the dead one is meaningless.
-		websocket_server::note_session_boundary();
-		PLOGI.printf("BeginSession replayed after reconnect, keeping the live AntiCheat session");
-		return;
+	if (first_on_connection) {
+		PLOGI.printf("BeginSession on a fresh connection, restarting the AntiCheat session");
 	}
 
-	// Every other BeginSession on the wire is a fresh client session: the first
-	// connect, or a world switch, where the game has already thrown its EAC client
-	// state away by the time it gets here. Reusing the EAC-side session leaves the
-	// two halves on different challenge state, which looks like success and then
-	// stalls after a single message. End first so both sides start from the same
-	// point.
+	// Both cases fall through to the same end-then-begin. A world switch already ended
+	// the session before getting here, so the guard is false and the begin runs straight
+	// away. A reconnect leaves the session live, but the EAC backend dropped the socket
+	// with it, so the local session is stale: keeping it leaves the two halves on
+	// different challenge state and the chain dies after a single message. Replace it.
 	//
-	// Most paths already ended the session before getting here (world switch via
-	// end_session_handler), and an EndSession with nothing running only returns
-	// NotConfigured, so check first instead of calling it blind.
+	// An EndSession with nothing running only returns NotConfigured, so check first
+	// instead of calling it blind.
 	if (eos_anticheat::is_session_active()) {
 		const auto end_result = eos_anticheat::end_session(anticheat_interface, make_end_options());
 		if (end_result != EOS_Success) {
@@ -78,6 +66,7 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 		}
 	}
 
+	// begin_session binds AddNotifyMessageToServer itself, before asking the SDK.
 	auto begin_result = eos_anticheat::begin_session(anticheat_interface, options);
 	if (begin_result == EOS_Success) {
 		websocket_server::note_session_boundary();
