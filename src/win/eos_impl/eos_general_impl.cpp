@@ -34,6 +34,15 @@ namespace {
 	// EOS_LimitExceeded in the SDK header; eos_general_types.h only carries the codes
 	// this project uses elsewhere.
 	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
+
+	// The incomplete shapes, likewise absent from the local header. Everything the
+	// emulator answers synchronously is terminal; only these two mean "ask again".
+	constexpr EOS_EResult RESULT_ALREADY_PENDING = static_cast<EOS_EResult>(16);
+	constexpr EOS_EResult RESULT_OPERATION_PENDING = static_cast<EOS_EResult>(100);
+
+	// Held on a fatal startup error. The console is the fast path; a loader-hosted
+	// launch has none, so the wait has to be timed.
+	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 }
 
 // Every unimplemented export lands here. Naming the caller is the only way to know
@@ -102,15 +111,14 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 
 	auto status = emulator_initializer::init();
 	if (status == EmulatorStauts::REQUIRED_CLOSE) {
-		// Not DllMain, so the loader lock is not held here and both are safe.
-		system("pause");
+		// Not DllMain, so the loader lock is not held here.
+		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 		exit(1);
 	}
 
-	// The game reaches here only after the runtime is up, so this is the first point the
-	// loader logger can actually be resolved. Everything logged from DllMain onwards is
-	// replayed through it here.
-	utils::bind_melon_logger();
+	// The game reaches here long after MelonLoader has loaded its plugins, so this is
+	// where the log bridge gets its guaranteed retry.
+	utils::bind_log_bridge();
 
 	auto packet = std::make_shared<initialize_eos_packet>();
 	packet->api_version = options->ApiVersion;
@@ -225,6 +233,8 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 }
 
 EOS_DECLARE_FUNC(bool)
-DummyEOS_EResult_IsOperationComplete(EOS_EResult) {
-	return true;
+DummyEOS_EResult_IsOperationComplete(const EOS_EResult result) {
+	// Used to answer true for everything, which reported a still-pending call as done.
+	// The emulator answers synchronously, so the pending family is the whole exception.
+	return result != RESULT_ALREADY_PENDING && result != RESULT_OPERATION_PENDING;
 }

@@ -5,11 +5,10 @@
 #include <plog/Log.h>
 #include <plog/Util.h>
 
+#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
 #include <cstring>
-#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -18,7 +17,7 @@
 #include <string>
 #include <thread>
 
-#include "melon_log.h"
+#include "log_bridge.h"
 
 namespace {
 	// Bright green, kept distinct from the tag.
@@ -31,67 +30,29 @@ namespace {
 	constexpr WORD WARNING_ATTRIBUTE = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
 	constexpr WORD ERROR_ATTRIBUTE = FOREGROUND_RED | FOREGROUND_INTENSITY;
 
-	// The loader DLL is loaded during DllMain, and Il2Cpp is not up until the runtime has
-	// started, so the binding cannot succeed on the first record. The first attempt is
-	// pushed past DllMain, then retried on a timer until it takes.
-	constexpr ULONGLONG FIRST_BIND_DELAY_MS = 150;
-	constexpr ULONGLONG BIND_RETRY_MS = 250;
-
-	// After this long the retry drops to a slow cadence.
-	constexpr ULONGLONG BIND_SLOW_AFTER_MS = 5000;
-	constexpr ULONGLONG BIND_SLOW_RETRY_MS = 3000;
-
-	// Stop trying to reach MelonLogger through Il2Cpp after this. Latest.log is written
-	// directly the whole time, so this only ends the API attempts.
-	constexpr ULONGLONG BIND_ABANDON_MS = 300000;
-
-	// Only the pre-bind burst is held, and only for replay into the loader. The cap
-	// stops a runaway from growing unbounded.
-	constexpr size_t MAX_HELD_RECORDS = 2000;
-
-	// Bind failures are reported once a minute: a 250 ms retry would repeat the same line
-	// four times a second, and the direct append already carries the records themselves.
-	constexpr ULONGLONG REPORT_INTERVAL_MS = 60000;
-
 	// A sink that cannot open retries at this cadence instead of once per record.
 	constexpr ULONGLONG OPEN_RETRY_MS = 1000;
 
 	// How often a rotating sink checks that its handle still points at its path.
 	constexpr ULONGLONG IDENTITY_CHECK_MS = 2000;
 
-	// Set when the host allows the loader. The Linux side passes false.
-	bool melon_enabled = false;
+	enum class host_mode {
+		// No loader in play. Own window, own file.
+		standalone,
+		// Loader present, no plugin yet. The bridge buffers; the file is optional.
+		loader_file,
+		// Loader present and the plugin is connected. Plugin only.
+		loader_plugin,
+	};
 
-	// The standalone copy, always written.
+	std::atomic<host_mode> mode{ host_mode::standalone };
+	std::atomic<bool> initialised{ false };
+
+	// False where the standalone file must never be made.
+	bool file_enabled = true;
+
+	// The standalone copy. Only meaningful when file_enabled.
 	std::string log_path;
-
-	// MelonLoader's own current log. Written directly while MelonLogger is unreachable.
-	std::string melon_log_path;
-
-	// Digits only: the brackets around them are written in the bracket colour so they
-	// do not inherit the green.
-	std::wstring time_digits() {
-		SYSTEMTIME now{};
-		GetLocalTime(&now);
-
-		std::wostringstream ss;
-		ss << std::setfill(L'0')
-			<< std::setw(2) << now.wHour << L":"
-			<< std::setw(2) << now.wMinute << L":"
-			<< std::setw(2) << now.wSecond << L"."
-			<< std::setw(3) << now.wMilliseconds;
-		return ss.str();
-	}
-
-	std::wstring timestamp() {
-		return L"[" + time_digits() + L"]";
-	}
-
-	// MelonLoader's own line shape, so a directly appended line is indistinguishable from
-	// one the loader wrote.
-	std::wstring prefix(const char* function) {
-		return timestamp() + L" [eac-emu] [" + plog::util::toWide(function != nullptr ? function : "") + L"] ";
-	}
 
 	std::wstring game_directory() {
 		wchar_t path[MAX_PATH]{};
@@ -130,14 +91,44 @@ namespace {
 			return {};
 		}
 
-		const int size = MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(), static_cast<int>(narrow.size()), nullptr, 0);
+		const int size = MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(), static_cast<int>(narrow.size()),
+			nullptr, 0);
 		if (size <= 0) {
 			return {};
 		}
 
 		std::wstring wide(static_cast<size_t>(size), L'\0');
-		MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(), static_cast<int>(narrow.size()), wide.data(), size);
+		MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(), static_cast<int>(narrow.size()),
+			wide.data(), size);
 		return wide;
+	}
+
+	// plog keeps getFunc() narrow and only widens getMessage() through nchar, so the two
+	// need different wrapping. Both overloads exist for that reason, not for portability.
+	std::wstring as_wide(const char* text) {
+		return text != nullptr ? to_wide(std::string(text)) : std::wstring();
+	}
+
+	std::wstring as_wide(const wchar_t* text) {
+		return text != nullptr ? std::wstring(text) : std::wstring();
+	}
+
+	// MSVC's __FUNCTION__, which plog uses, decorates free functions in an anonymous
+	// namespace as "`anonymous-namespace'::name". The decoration carries no information,
+	// so it is stripped here rather than moving every helper into a named namespace.
+	std::string clean_function(const char* function) {
+		if (function == nullptr) {
+			return {};
+		}
+
+		std::string name(function);
+		constexpr char decoration[] = "`anonymous-namespace'::";
+		constexpr size_t decoration_length = sizeof(decoration) - 1;
+
+		if (name.size() > decoration_length && name.compare(0, decoration_length, decoration) == 0) {
+			name.erase(0, decoration_length);
+		}
+		return name;
 	}
 
 	void ensure_console() {
@@ -161,6 +152,73 @@ namespace {
 		freopen_s(&reopened, "CONIN$", "r", stdin);
 	}
 
+	// Only consulted when the caller allows a loader at all. The loader's native bootstrap
+	// is dobby.dll in 0.7 and MelonLoader.dll before it, and the modules may not be mapped
+	// yet, so the filesystem answers as well.
+	bool loader_present() {
+		if (GetModuleHandleA("MelonLoader.dll") != nullptr || GetModuleHandleA("dobby.dll") != nullptr) {
+			return true;
+		}
+
+		const auto dir = game_directory();
+		if (dir.empty()) {
+			return false;
+		}
+
+		const auto marker = dir + L"\\MelonLoader";
+		const auto attributes = GetFileAttributesW(marker.c_str());
+		if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+			return true;
+		}
+
+		for (const wchar_t* bootstrap : { L"\\dobby.dll", L"\\MelonLoader.dll" }) {
+			const auto path = dir + bootstrap;
+			if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// EACEMU_LOG_MODE forces a mode, which is the only way to test the plugin branch on a
+	// machine with no plugin installed. Unknown values fall through to detection.
+	std::optional<host_mode> forced_mode() {
+		wchar_t buffer[16]{};
+		if (GetEnvironmentVariableW(L"EACEMU_LOG_MODE", buffer, 16) == 0) {
+			return std::nullopt;
+		}
+
+		const std::wstring value(buffer);
+		if (_wcsicmp(value.c_str(), L"console") == 0) {
+			return host_mode::standalone;
+		}
+		if (_wcsicmp(value.c_str(), L"file") == 0) {
+			return host_mode::loader_file;
+		}
+		if (_wcsicmp(value.c_str(), L"plugin") == 0) {
+			return host_mode::loader_plugin;
+		}
+		return std::nullopt;
+	}
+
+	std::wstring time_digits() {
+		SYSTEMTIME now{};
+		GetLocalTime(&now);
+
+		std::wostringstream ss;
+		ss << std::setfill(L'0')
+			<< std::setw(2) << now.wHour << L":"
+			<< std::setw(2) << now.wMinute << L":"
+			<< std::setw(2) << now.wSecond << L"."
+			<< std::setw(3) << now.wMilliseconds;
+		return ss.str();
+	}
+
+	// Same line shape MelonLoader writes, so a record reads the same in either place.
+	std::wstring prefix(const char* function) {
+		return L"[" + time_digits() + L"] [eac-emu] [" + as_wide(function) + L"] ";
+	}
+
 	void write_segment(HANDLE out, WORD attribute, const std::wstring& text) {
 		if (text.empty()) {
 			return;
@@ -174,9 +232,13 @@ namespace {
 	class ConsoleSink : public plog::IAppender {
 	public:
 		void write(const plog::Record& record) override {
+			write_line(record.getSeverity(), record.getFunc(), as_wide(record.getMessage()));
+		}
+
+		bool write_line(const plog::Severity severity, const char* function, const std::wstring& message) {
 			plog::util::MutexLock lock(m_mutex);
 			if (!ensure()) {
-				return;
+				return false;
 			}
 
 			// Written in pieces so each run of text can carry its own attribute: white
@@ -186,11 +248,11 @@ namespace {
 			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
 			write_segment(m_out, TAG_ATTRIBUTE, L"eac-emu");
 			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
-			write_segment(m_out, BRACKET_ATTRIBUTE, plog::util::toWide(record.getFunc() != nullptr ? record.getFunc() : ""));
+			write_segment(m_out, BRACKET_ATTRIBUTE, as_wide(function));
 			write_segment(m_out, BRACKET_ATTRIBUTE, L"] ");
 
 			WORD body_attribute = BRACKET_ATTRIBUTE;
-			switch (record.getSeverity()) {
+			switch (severity) {
 			case plog::warning:
 				body_attribute = WARNING_ATTRIBUTE;
 				break;
@@ -202,8 +264,9 @@ namespace {
 				break;
 			}
 
-			write_segment(m_out, body_attribute, plog::util::toWide(record.getMessage()) + L"\n");
+			write_segment(m_out, body_attribute, message + L"\n");
 			SetConsoleTextAttribute(m_out, BRACKET_ATTRIBUTE);
+			return true;
 		}
 
 	private:
@@ -225,8 +288,8 @@ namespace {
 		HANDLE m_out = nullptr;
 	};
 
-	// One instance per destination. Append-only, reopened after a rotation, and it gives
-	// up quietly rather than dropping the record when the path cannot be opened.
+	// Append-only, reopened after a rotation, and it gives up quietly rather than
+	// dropping the record when the path cannot be opened.
 	//
 	// Append-only also makes truncation self-healing: FILE_APPEND_DATA always writes at
 	// the current end of file, so a truncate needs no action here. Only a rotation, where
@@ -235,7 +298,7 @@ namespace {
 	class FileSink : public plog::IAppender {
 	public:
 		void write(const plog::Record& record) override {
-			write_line(record.getSeverity(), record.getFunc(), plog::util::toWide(record.getMessage()));
+			write_line(record.getSeverity(), record.getFunc(), as_wide(record.getMessage()));
 		}
 
 		// Only called during init_logging, before any record is written.
@@ -246,6 +309,15 @@ namespace {
 		// For a file the host rotates. Costs one attribute-only open every two seconds.
 		void set_track_rotation() {
 			m_track_rotation = true;
+		}
+
+		// Used when the bridge takes over: stop holding the file.
+		void close() {
+			plog::util::MutexLock lock(m_mutex);
+			if (m_file != INVALID_HANDLE_VALUE) {
+				CloseHandle(m_file);
+				m_file = INVALID_HANDLE_VALUE;
+			}
 		}
 
 		// Severity is unused; every line carries the tag and the function instead.
@@ -260,7 +332,7 @@ namespace {
 
 			if (m_track_rotation && m_file != INVALID_HANDLE_VALUE && !still_ours()) {
 				// The loader moved the log. The handle is now appending to the archive and
-				// the new Latest.log is going without, so drop it and reopen the path.
+				// the new file is going without, so drop it and reopen the path.
 				CloseHandle(m_file);
 				m_file = INVALID_HANDLE_VALUE;
 			}
@@ -367,240 +439,76 @@ namespace {
 		return &sink;
 	}
 
-	FileSink* melon_file_sink() {
-		static FileSink sink;
-		return &sink;
+	// Writes a mode line to whichever sink is live. In a loader mode it is buffered so it
+	// still shows up in the loader's log once the plugin connects, which is the only
+	// destination when the file is off.
+	void note(const char* function, const std::wstring& message) {
+		if (mode == host_mode::standalone) {
+			console_sink()->write_line(plog::info, function, message);
+			file_sink()->write_line(plog::info, function, message);
+			return;
+		}
+
+		log_bridge::write(plog::info, function, message);
+		if (file_enabled) {
+			file_sink()->write_line(plog::info, function, message);
+		}
 	}
 
-	// The loader destination. Two ways to reach it, in order of preference:
-	//
-	// 1. MelonLogger over Il2Cpp - gives the loader's own timestamp, section and colours.
-	// 2. MelonLoader/Latest.log appended directly - needs no Il2Cpp at all.
-	//
-	// (2) is what runs in practice: MelonLoader 0.7 hosts its managed side itself, so its
-	// assembly does not appear in the Il2Cpp domain and there is no MelonLogger type to
-	// invoke. (2) is used whenever (1) is not bound, and (1) takes over if it ever binds.
-	class MelonSink : public plog::IAppender {
-	public:
-		MelonSink() {
-			m_next_attempt = GetTickCount64() + FIRST_BIND_DELAY_MS;
-			m_thread = std::thread([this] { bind_loop(); });
+	// Called by the bridge on every transition, on the bridge's own thread.
+	void on_bridge_transition(const bool connected, const char* reason) {
+		if (connected) {
+			// Set the mode first so no record can still land in the file after the note.
+			mode = host_mode::loader_plugin;
+
+			const std::wstring line = L"Plugin connected, records go through MelonLoader from here";
+			if (file_enabled) {
+				file_sink()->write_line(plog::info, "utils::init_logging", line);
+				file_sink()->close();
+			}
+			// Buffered behind whatever is still queued, so it reads in order.
+			log_bridge::write(plog::info, "utils::init_logging", line);
+			return;
 		}
 
-		~MelonSink() {
-			{
-				std::lock_guard lock(m_mutex);
-				m_shutdown = true;
-			}
-			m_cv.notify_all();
-			if (m_thread.joinable()) {
-				m_thread.join();
-			}
+		// Failures only matter while the file is the destination; once promoted, a drop
+		// would be lost in the noise.
+		if (mode != host_mode::loader_file) {
+			return;
 		}
 
-		void write(const plog::Record& record) override {
-			std::lock_guard lock(m_mutex);
-
-			if (m_bound) {
-				emit(record.getSeverity(), record.getFunc(), plog::util::toWide(record.getMessage()));
-
-				// write() drops the binding when the invoke throws. Mirror that so the
-				// direct append resumes instead of the record going nowhere.
-				if (!melon_log::is_bound()) {
-					m_bound = false;
-					m_replayed = false;
-					m_first_attempt = 0;
-					m_next_attempt = 0;
-					m_cv.notify_one();
-				}
-				return;
-			}
-
-			// Direct append: this is the copy that lands in Latest.log.
-			if (m_melon_file != nullptr && !m_melon_file->write_line(
-					record.getSeverity(), record.getFunc(), plog::util::toWide(record.getMessage()))) {
-				if (!m_reported_file && m_file != nullptr) {
-					m_reported_file = true;
-					m_file->write_line(plog::warning, "utils::init_logging",
-						L"could not append to " + to_wide(melon_log_path)
-							+ L", only the standalone file is being written");
-				}
-			}
-
-			if (m_stopped || m_replayed) {
-				return;
-			}
-
-			hold(record);
+		const std::wstring line = L"Log plugin not connected: " + to_wide(reason)
+			+ (file_enabled ? L"; writing to the file until it is" : L"; records are buffered");
+		if (file_enabled) {
+			file_sink()->write_line(plog::warning, "utils::init_logging", line);
 		}
-
-		// Forces an attempt now. Called from EOS_Initialize, which runs after the runtime
-		// is up, so it outranks both the backoff and an abandonment.
-		void bind_now() {
-			std::lock_guard lock(m_mutex);
-			if (m_bound) {
-				return;
-			}
-
-			m_stopped = false;
-			m_first_attempt = 0;
-			m_next_attempt = 0;
-			m_cv.notify_one();
-		}
-
-		bool active() const {
-			return m_bound;
-		}
-
-		void set_file(FileSink* file) {
-			m_file = file;
-		}
-
-		void set_melon_file(FileSink* file) {
-			m_melon_file = file;
-		}
-
-	private:
-		void hold(const plog::Record& record) {
-			m_held.push_back({record.getSeverity(),
-				record.getFunc() != nullptr ? record.getFunc() : "",
-				plog::util::toWide(record.getMessage())});
-
-			if (m_held.size() > MAX_HELD_RECORDS) {
-				m_held.pop_front();
-			}
-		}
-
-		void flush() {
-			if (m_held.empty()) {
-				m_replayed = true;
-				return;
-			}
-
-			PLOGD.printf("Replaying %zu held record(s) into MelonLogger", m_held.size());
-			for (const auto& held : m_held) {
-				emit(held.severity, held.function.c_str(), held.message);
-			}
-			m_held.clear();
-			m_replayed = true;
-		}
-
-		void emit(plog::Severity severity, const char* function, const std::wstring& message) {
-			melon_log::write(severity, function, message);
-		}
-
-		// Says which stage the bind stopped at, in both logs, at most once a minute. Only
-		// the first one and a reason change are interesting; the records themselves are
-		// already flowing through the direct append.
-		void report(const char* reason) {
-			const auto now = GetTickCount64();
-			if (m_reported_reason == reason && now - m_last_report < REPORT_INTERVAL_MS) {
-				return;
-			}
-
-			m_reported_reason = reason;
-			m_last_report = now;
-
-			const std::wstring line = L"MelonLogger not bound: " + to_wide(reason);
-			if (m_melon_file != nullptr) {
-				m_melon_file->write_line(plog::warning, "utils::init_logging", line);
-			}
-			if (m_file != nullptr) {
-				m_file->write_line(plog::warning, "utils::init_logging", line);
-			}
-		}
-
-		void bind_loop() {
-			std::unique_lock lock(m_mutex);
-
-			while (!m_shutdown) {
-				if (m_bound || m_stopped) {
-					m_cv.wait(lock);
-					continue;
-				}
-
-				const auto now = GetTickCount64();
-				if (m_next_attempt > now) {
-					m_cv.wait_for(lock, std::chrono::milliseconds(m_next_attempt - now));
-					continue;
-				}
-
-				if (m_first_attempt == 0) {
-					m_first_attempt = now;
-				}
-
-				if (melon_log::bind()) {
-					m_bound = true;
-					m_reported_reason.clear();
-					PLOGI.printf("MelonLogger bound, records go through the loader from here");
-					flush();
-					continue;
-				}
-
-				report(melon_log::last_failure());
-
-				const auto elapsed = now - m_first_attempt;
-				if (elapsed >= BIND_ABANDON_MS) {
-					m_stopped = true;
-					const std::wstring line = L"Giving up on MelonLogger after "
-						+ std::to_wstring(elapsed / 1000) + L"s (" + to_wide(melon_log::last_failure())
-						+ L"); Latest.log is written directly instead";
-					if (m_melon_file != nullptr) {
-						m_melon_file->write_line(plog::warning, "utils::init_logging", line);
-					}
-					if (m_file != nullptr) {
-						m_file->write_line(plog::warning, "utils::init_logging", line);
-					}
-					continue;
-				}
-
-				m_next_attempt = now + (elapsed >= BIND_SLOW_AFTER_MS ? BIND_SLOW_RETRY_MS : BIND_RETRY_MS);
-			}
-		}
-
-		struct held_record {
-			plog::Severity severity;
-			std::string function;
-			std::wstring message;
-		};
-
-		// Recursive because the bind thread logs through plog while holding it, and plog
-		// comes straight back into write(). condition_variable_any because plog::Mutex is
-		// a CRITICAL_SECTION wrapper and not usable with std::condition_variable.
-		std::recursive_mutex m_mutex;
-		std::condition_variable_any m_cv;
-		std::thread m_thread;
-		std::deque<held_record> m_held;
-		FileSink* m_file = nullptr;
-		FileSink* m_melon_file = nullptr;
-		std::string m_reported_reason;
-		bool m_reported_file = false;
-		bool m_bound = false;
-		bool m_replayed = false;
-		bool m_stopped = false;
-		bool m_shutdown = false;
-		ULONGLONG m_next_attempt = 0;
-		ULONGLONG m_first_attempt = 0;
-		ULONGLONG m_last_report = 0;
-	};
-
-	MelonSink* melon_sink() {
-		static MelonSink sink;
-		return &sink;
 	}
 
 	class Router : public plog::IAppender {
 	public:
 		void write(const plog::Record& record) override {
-			ensure_console();
-			console_sink()->write(record);
+			const std::wstring message = as_wide(record.getMessage());
+			const std::string function = clean_function(record.getFunc());
 
-			// Always. The loader copies are additive and must never be able to swallow a
-			// record, so no sink can veto this one.
-			file_sink()->write(record);
+			switch (mode.load()) {
+			case host_mode::standalone:
+				// Only this mode may allocate a window. A loader host already has one, and
+				// a second on top of the game's is what made this feel broken.
+				ensure_console();
+				console_sink()->write_line(record.getSeverity(), function.c_str(), message);
+				file_sink()->write_line(record.getSeverity(), function.c_str(), message);
+				break;
 
-			if (melon_enabled) {
-				melon_sink()->write(record);
+			case host_mode::loader_file:
+				if (file_enabled) {
+					file_sink()->write_line(record.getSeverity(), function.c_str(), message);
+				}
+				log_bridge::write(record.getSeverity(), function.c_str(), message);
+				break;
+
+			case host_mode::loader_plugin:
+				log_bridge::write(record.getSeverity(), function.c_str(), message);
+				break;
 			}
 		}
 	};
@@ -616,77 +524,117 @@ void utils::create_console() {
 	SetConsoleTitleA("EAC Emulator");
 }
 
+bool utils::has_console() {
+	return GetConsoleWindow() != nullptr;
+}
+
 std::string utils::executable_directory() {
 	return to_utf8(game_directory());
 }
 
-void utils::init_logging(const char* app_name, bool allow_melon_loader) {
-	static bool initialised = false;
-	if (initialised) {
+void utils::init_logging(const char* app_name, const bool allow_loader, const bool file_with_loader) {
+	if (initialised.exchange(true)) {
 		return;
 	}
-	initialised = true;
 
-	melon_enabled = allow_melon_loader;
+	// forced_mode() wins over everything: an explicit request is the only way to exercise
+	// the plugin branch on a machine with no plugin.
+	const auto forced = forced_mode();
+	const bool loader = allow_loader && loader_present();
+	const auto chosen = forced.value_or(loader ? host_mode::loader_file : host_mode::standalone);
+
+	// Standalone always writes a file. A loader host writes one only where the caller
+	// asked, which is nowhere on Windows: the plugin carries the records instead.
+	file_enabled = chosen == host_mode::standalone || file_with_loader;
 
 	const auto dir = game_directory();
 	if (!dir.empty()) {
 		const std::wstring name(app_name, app_name + std::strlen(app_name));
-		log_path = to_utf8(dir + L"\\" + name + L".log");
+		const auto full = dir + L"\\" + name + L".log";
 
-		if (melon_enabled) {
-			// Normally present already; creating them keeps the first write from racing
-			// the loader's own setup.
-			const auto root = dir + L"\\MelonLoader";
-			CreateDirectoryW(root.c_str(), nullptr);
-			const auto logs = root + L"\\Logs";
-			CreateDirectoryW(logs.c_str(), nullptr);
+		// Fresh per launch, and removed even when it will not be rewritten so a file left
+		// by an earlier run cannot be mistaken for the current one.
+		DeleteFileW(full.c_str());
 
-			// Latest.log sits in MelonLoader/ on current versions and in MelonLoader/Logs/
-			// on some builds. Follow whichever one the loader already made.
-			const auto nested = logs + L"\\Latest.log";
-			const auto flat = root + L"\\Latest.log";
-			const bool use_nested = GetFileAttributesW(nested.c_str()) != INVALID_FILE_ATTRIBUTES;
-			melon_log_path = to_utf8(use_nested ? nested : flat);
-		}
+		log_path = to_utf8(full);
 	} else {
 		log_path = std::string(app_name) + ".log";
 	}
 
-	file_sink()->set_path(log_path);
-	melon_file_sink()->set_path(melon_log_path);
-	// The loader rotates this one out into Logs/, so the handle has to keep up.
-	melon_file_sink()->set_track_rotation();
-	melon_sink()->set_file(file_sink());
-	melon_sink()->set_melon_file(melon_file_sink());
+	if (file_enabled) {
+		file_sink()->set_path(log_path);
+	}
 
 	// A standalone host has no console yet, so it is created here for the plain printf
-	// calls that follow. On the loader side the record path allocates it lazily.
-	if (!allow_melon_loader) {
+	// calls that follow and for the user to watch.
+	if (chosen == host_mode::standalone) {
 		ensure_console();
+		SetConsoleTitleA("EAC Emulator");
 	}
 
 	auto& logger = plog::init(plog::debug, nullptr);
 	logger.addAppender(router());
-}
 
-void utils::bind_melon_logger() {
-	if (!melon_enabled) {
+	// Only started in a loader mode. Nothing here touches Il2Cpp otherwise, which is what
+	// used to burn a thread on the Linux side for a loader it never had.
+	if (chosen != host_mode::standalone) {
+		mode = host_mode::loader_file;
+		log_bridge::set_reporter(&on_bridge_transition);
+		log_bridge::start();
+	}
+
+	// Only reached once the sinks exist, so it lands in the right place.
+	if (chosen == host_mode::standalone) {
+		note("utils::init_logging", L"Standalone host, console and file logging");
 		return;
 	}
 
-	melon_sink()->bind_now();
+	if (file_enabled) {
+		note("utils::init_logging",
+			L"MelonLoader detected, no console window; log file is " + to_wide(log_path));
+	} else {
+		note("utils::init_logging",
+			L"MelonLoader detected, no console window and no standalone log; waiting for the plugin");
+	}
+
+	if (forced.has_value() && *forced == host_mode::loader_plugin) {
+		note("utils::init_logging", L"EACEMU_LOG_MODE=plugin, waiting for the log plugin");
+	}
 }
 
-void utils::set_log_level(plog::Severity severity) {
+void utils::shutdown_logging() {
+	log_bridge::stop();
+	file_sink()->close();
+}
+
+void utils::bind_log_bridge() {
+	if (mode == host_mode::loader_file) {
+		log_bridge::connect_now();
+	}
+}
+
+void utils::set_log_level(const plog::Severity severity) {
 	auto* logger = plog::get();
 	if (logger != nullptr) {
 		logger->setMaxSeverity(severity);
 	}
 }
 
-void utils::sleep(unsigned int ms) {
+void utils::sleep(const unsigned int ms) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+void utils::wait_for_acknowledge(const unsigned int seconds) {
+	// Detached because both exit() and system("pause") run under the loader lock when
+	// reached from DllMain. The process ends when the wait is over.
+	std::thread([seconds] {
+		if (has_console()) {
+			std::getchar();
+		} else {
+			std::this_thread::sleep_for(std::chrono::seconds(seconds));
+		}
+		TerminateProcess(GetCurrentProcess(), 1);
+	}).detach();
 }
 
 std::optional<std::string> utils::read_file(const std::string& path) {

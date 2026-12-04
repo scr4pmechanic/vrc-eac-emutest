@@ -57,10 +57,9 @@ void replay_platform_create_if_needed() {
 
 EOS_DECLARE_FUNC(EOS_HPlatform)
 DummyEOS_Platform_Create(EOS_Platform_Options* options) {
-	// The game reaches here only after the runtime is up, so this is the first point the
-	// loader logger can actually be resolved. Everything logged from DllMain onwards is
-	// replayed through it here.
-	utils::bind_melon_logger();
+	// The game reaches here long after the loader has loaded its plugins, so this is a
+	// guaranteed point for the log bridge to retry.
+	utils::bind_log_bridge();
 
 	if (options == nullptr) {
 		PLOGE.printf("EOS_Platform_Create called without options");

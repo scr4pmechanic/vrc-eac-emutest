@@ -5,7 +5,9 @@
 #include <crashlog/address.hpp>
 #include <crashlog/crashlog.hpp>
 #include <crashlog/exception.hpp>
-#include <cstdio>
+
+#include <plog/Log.h>
+
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -36,7 +38,6 @@ class exception_handler {
 		}, value);
 	}
 
-	// This is the public callback signature required by the new library version
 	static void onCrashCallback(crashlog::CrashEvent event, void*) noexcept {
 		const auto& info = event.data;
 		const auto& metadata = info.exceptionMetadata;
@@ -44,7 +45,8 @@ class exception_handler {
 		std::ostringstream stream;
 		stream << "========= Exception Info ==========\n";
 		stream << "Exception At: " << crashlog::addressToString(metadata.address) << "\n";
-		stream << "Exception Code: " << std::hex << metadata.exceptionCode << std::dec << " (" << metadata.exceptionName << ")\n";
+		stream << "Exception Code: " << std::hex << metadata.exceptionCode << std::dec
+			<< " (" << metadata.exceptionName << ")\n";
 		for (const auto& [key, value] : metadata.additionalInfo) {
 			stream << "  " << key << ": " << format_variant(value) << "\n";
 		}
@@ -59,20 +61,23 @@ class exception_handler {
 			stream << reg_name << ": " << std::hex << reg_value << std::dec << "\n";
 		}
 
-		printf("%s\n", stream.str().c_str());
+		// Through plog, not printf: a loader host has no console to print to, and the
+		// file or the plugin is where this has to land.
+		PLOGF.printf("%s", stream.str().c_str());
+
+		// Kept as well. Under Proton it may not surface, which is why it is no longer the
+		// only destination.
 		MessageBoxA(nullptr, stream.str().c_str(), "Crashed!", MB_OK | MB_ICONERROR);
 	}
 
 public:
 	static void init() {
-		// Initialize the crashlog system library
 		crashlog::initialize();
 
-		// Configure the options to pass our custom formatter to the handler
 		crashlog::InstallOptions options;
 		options.callback = &onCrashCallback;
 
-		// Install the hook publicly (Bypasses custom manual SEH filtering blocks)
+		// Bypasses custom manual SEH filtering blocks.
 		crashlog::install(options);
 	}
 };

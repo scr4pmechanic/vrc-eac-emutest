@@ -2,10 +2,12 @@
 
 #include <MinHook.h>
 #include <common/constants.h>
+#include <common/utils.h>
 #include <plog/Log.h>
 #include <shlwapi.h>
 
 #include <atomic>
+#include <string>
 
 #include "api/api_handler_registry.h"
 #include "common/eos/eos_anticheat_types.h"
@@ -27,8 +29,17 @@ namespace {
 	// a stuck loop instead of guessing at a sleep.
 	std::atomic<bool> stopped = false;
 
+	// hook_winmain is declared void in the header, so the outcome is left here for main
+	// to read rather than changing the signature. Set from member scope, where the
+	// private Dummy_WinMain is reachable unqualified.
+	bool hook_installed = false;
+
 	// 30 fps. Integer division truncates 33.33 to 33, which is the frame the loop wants.
 	constexpr DWORD FRAME_MS = 1000 / 30;
+
+	// Held on a fatal startup error so the message can be read. Timed when there is no
+	// console, which is every loader-hosted launch.
+	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 
 	// Without a transport nothing can reach the EAC backend, so the session, the outbound
 	// binding and the platform all go. Keeping them running left the SDK ticking against
@@ -59,7 +70,7 @@ namespace {
 		PLOGI.printf("Client gone, AntiCheat session and platform released");
 	}
 
-	void log_status(bool connected) {
+	void log_status(const bool connected) {
 		PLOGD.printf("Status: connected=%d platform=%d session=%d",
 			connected ? 1 : 0,
 			eos_platform::is_platform_created() ? 1 : 0,
@@ -133,6 +144,8 @@ int bootstrapper::Dummy_WinMain() {
 }
 
 void bootstrapper::hook_winmain() {
+	hook_installed = false;
+
 	const auto init_result = MH_Initialize();
 	if (init_result != MH_OK) {
 		PLOGF.printf("MH_Initialize failed: %d", static_cast<int>(init_result));
@@ -160,6 +173,7 @@ void bootstrapper::hook_winmain() {
 
 	PLOGI.printf("Created WinMain function hook");
 	PLOGI.printf("Waiting for the main process...");
+	hook_installed = true;
 }
 
 void bootstrapper::main(int tcp_port, int http_port) {
@@ -167,11 +181,28 @@ void bootstrapper::main(int tcp_port, int http_port) {
 	bootstrapper::tcp_port = tcp_port;
 	bootstrapper::http_port = http_port;
 
-	if (LoadLibraryA(EOS_SDK_PATH) == nullptr) {
-		PLOGF.printf("Failed to perform LoadLibraryA EOSSDK-Win64-Shipping.dll!");
+	const auto directory = utils::executable_directory();
+	if (directory.empty()) {
+		PLOGF.printf("Could not resolve the executable directory, cannot load the SDK");
+		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 		return;
 	}
-	PLOGD.printf("EOSSDK-Win64-Shipping.dll Loaded");
+
+	// LoadLibraryA resolves a relative path against the working directory. Under Proton
+	// and Steam that is frequently not the game folder, so the old bare literal silently
+	// failed to load anything.
+	const std::string sdk_path = directory + "\\" + EOS_SDK_RELATIVE_PATH;
+	if (LoadLibraryA(sdk_path.c_str()) == nullptr) {
+		PLOGF.printf("Failed to load %s (error %lu)", sdk_path.c_str(), GetLastError());
+		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
+		return;
+	}
+	PLOGD.printf("EOSSDK-Win64-Shipping.dll loaded");
 
 	hook_winmain();
+
+	// Returning used to leave the game running with no emulator and no explanation.
+	if (!hook_installed) {
+		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
+	}
 }

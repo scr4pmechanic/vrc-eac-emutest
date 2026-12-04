@@ -13,18 +13,26 @@ namespace {
 	void init() {
 		exception_handler::init();
 
-		// Chooses MelonLoader's sinks when it is the host, and allocates our own console
-		// only when it is not. This replaces utils::create_console(), which both allocated
-		// the window and called plog::init and would overwrite the appenders chosen here.
+		// Chooses the destination from the host. With MelonLoader installed this must not
+		// allocate a window, so nothing here may call AllocConsole on its own. The file is
+		// left off in that case: the plugin is the destination, and Latest.log already
+		// holds the session.
 		win_logging::init("EOSSDK-Win64-Shipping");
 
-		PLOGI.printf("Console Initialized");
+		PLOGI.printf("EOSSDK loaded, logging installed");
 	}
 }
 
-BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
-	if (fdwReason == DLL_PROCESS_ATTACH && GetModuleHandleA(GAME_HANDLE_NAME) != nullptr) {
-		init();
+BOOL WINAPI DllMain(HINSTANCE, const DWORD fdwReason, LPVOID) {
+	if (fdwReason == DLL_PROCESS_DETACH) {
+		utils::shutdown_logging();
+		return TRUE;
 	}
+
+	if (fdwReason != DLL_PROCESS_ATTACH || GetModuleHandleA(GAME_HANDLE_NAME) == nullptr) {
+		return TRUE;
+	}
+
+	init();
 	return TRUE;
 }

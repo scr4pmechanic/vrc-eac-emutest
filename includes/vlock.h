@@ -9,7 +9,9 @@
 // callback is guaranteed.
 template <typename T>
 class vlock {
-	std::mutex m;
+	// Mutable so the const observers below can take it. Without that they would either
+	// fail to compile or read `val` unlocked while a callback writes it.
+	mutable std::mutex m;
 	std::condition_variable cv;
 	T val{};
 	bool ready = false;
@@ -40,8 +42,9 @@ public:
 		return ready;
 	}
 
-	// Readable only after wait()/wait_for() returned true.
+	// Safe from any thread now.
 	T get() const {
+		std::lock_guard lock(m);
 		return val;
 	}
 

@@ -59,7 +59,8 @@ namespace {
 	}
 
 	// The game's working directory under Proton and Steam is frequently not the game
-	// folder, so a bare "config.json" resolves somewhere else. Always use the executable.
+	// folder, so a bare "config.json" resolves somewhere else. Always use the executable,
+	// which is also where the Linux side writes it.
 	std::string config_path() {
 		const auto dir = utils::executable_directory();
 		if (dir.empty()) {
@@ -72,6 +73,13 @@ namespace {
 	// up as a connect that never completes.
 	bool valid_port(int port) {
 		return port > 0 && port <= 65535;
+	}
+
+	// The banner used to be printf only. With a loader host there is no console, so it
+	// has to be a record as well or the user sees nothing at all.
+	void announce(const std::string& path) {
+		PLOGI.printf("config.json was missing, wrote a starter file to %s", path.c_str());
+		PLOGW.printf("Edit that file and start the game again");
 	}
 }
 
@@ -95,11 +103,7 @@ EmulatorStauts emulator_initializer::init() {
 		json["logger"] = "debug";
 		utils::write_file(path, json.dump(4));
 
-		printf("\n\r\n\r");
-		printf("+========================================================+\n\r");
-		printf("|        Configuration file has been generated!          |\n\r");
-		printf("| Edit the config.json file and restart the application. |\n\r");
-		printf("+========================================================+\n\r");
+		announce(path);
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
@@ -110,7 +114,6 @@ EmulatorStauts emulator_initializer::init() {
 		json = nlohmann::json::parse(config.value());
 	} catch (const std::exception& error) {
 		PLOGE.printf("config.json is not valid JSON: %s", error.what());
-		printf("\n\r\n\rconfig.json is not valid JSON: %s\n\r", error.what());
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
