@@ -1,6 +1,9 @@
 #pragma once
 
+#include <hv/hssl.h>
+
 #include <memory>
+#include <string>
 
 #include "common/api/request.h"
 #include "common/api/response.h"
@@ -14,15 +17,29 @@ class emulator_client {
 	std::string address;
 	int http_port;
 
+	// Shared secret and the generated certificate. Both are produced by the server half
+	// and read from the shared config, so nothing here is user-supplied.
+	std::string shared_secret;
+	std::string ca_file;
+	hssl_ctx_opt_t ssl_options{};
+
 	websocket_client client;
 	std::shared_ptr<packet_sender> sender;
 
 public:
-	emulator_client(std::string address, int http_port);
+	emulator_client(std::string address, int http_port, std::string secret, std::string ca_file);
 
 	void connect(int tcp_port);
 
 	void send_packet(std::shared_ptr<packet> packet);
+
+	const std::string& secret() const {
+		return shared_secret;
+	}
+
+	bool use_tls() const {
+		return !ca_file.empty();
+	}
 
 	template <typename RES>
 	std::shared_ptr<RES> send_request(std::shared_ptr<request> const& request) {

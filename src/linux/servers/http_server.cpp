@@ -6,12 +6,18 @@
 #include <Windows.h>
 #include <common/api/session_factory.h>
 #include <hv/HttpServer.h>
+#include <hv/hssl.h>
 #include <json.hpp>
 #include <plog/Log.h>
 
 #include "../api/api_handler_registry.h"
+#include "../bootstrapper.h"
 
 namespace {
+	// The listener keeps a pointer to this for its whole life, so it cannot be on init()'s
+	// stack.
+	hssl_ctx_opt_t ssl_options{};
+
 	int bad_request(HttpResponse* resp, const char* reason) {
 		PLOGE.printf("Bad request: %s", reason);
 		// status_code is http_status, an enum; a bare 400 does not convert.
@@ -71,7 +77,32 @@ void http_server::init() {
 	});
 
 	hv::HttpServer server(&router);
-	server.setPort(port);
+
+	// /task carries the VRChat auth token, so this endpoint matters more than the
+	// anticheat socket does. TLS is attempted unconditionally; the certificate is
+	// generated on first run and only a failed generation falls back to plaintext.
+	bool tls = false;
+	if (!bootstrapper::cert_file.empty() && !bootstrapper::key_file.empty()) {
+		ssl_options.endpoint = HSSL_SERVER;
+		ssl_options.crt_file = bootstrapper::cert_file.c_str();
+		ssl_options.key_file = bootstrapper::key_file.c_str();
+		ssl_options.verify_peer = 0;
+
+		if (server.newSslCtx(&ssl_options) == 0) {
+			server.https_port = port;
+			tls = true;
+			PLOGI.printf("HTTP task endpoint listening with TLS on %s:%d",
+				bootstrapper::bind_address.c_str(), port);
+		} else {
+			PLOGW.printf("TLS context failed for HTTP, falling back to plaintext");
+		}
+	}
+
+	// Without this the listener binds 0.0.0.0 and the token is readable from the network.
+	server.setHost(bootstrapper::bind_address.c_str());
+	if (!tls) {
+		server.setPort(port);
+	}
 	server.setThreadNum(4);
 	server.run();
 }

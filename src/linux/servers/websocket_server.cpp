@@ -16,8 +16,10 @@
 #include <common/protocol/packet_codec.h>
 #include <common/protocol/packets/notify_message_to_server_packet.h>
 #include <hv/WebSocketServer.h>
+#include <hv/hssl.h>
 #include <plog/Log.h>
 
+#include "../bootstrapper.h"
 #include "../eos/eos_anticheat.h"
 #include "../handlers/handler_registry.h"
 #include "hv/WebSocketChannel.h"
@@ -33,6 +35,12 @@ namespace {
 	std::mutex receive_mutex;
 	std::mutex connection_mutex;
 	std::condition_variable connection_cv;
+
+	#if WITH_OPENSSL
+		// The listener keeps a pointer to this for its whole life, so it cannot live on
+		// run_server's stack.
+		hssl_ctx_opt_t ssl_options{};
+	#endif
 
 	std::atomic<bool> has_active_connection = false;
 	std::atomic<bool> stopping = false;
@@ -201,6 +209,16 @@ void websocket_server::note_session_boundary() {
 	pacing.reset();
 }
 
+void websocket_server::close_current() {
+	// The handshake handler calls this from the tick thread, on a channel that has
+	// already been accepted. Closing marks the channel and lets libhv reap it, so the
+	// close callback still runs and the bookkeeping stays consistent.
+	std::lock_guard lock(channels_mutex);
+	for (const auto& channel : channels) {
+		channel->close();
+	}
+}
+
 void websocket_server::shutdown() {
 	// Set before stopping so the launch loop knows a returned run() was intentional and
 	// does not log a retry for it.
@@ -244,8 +262,37 @@ void websocket_server::run_server(int port) {
 	service.onmessage = on_message;
 
 	server = std::make_shared<hv::WebSocketServer>(&service);
-	server->setHost();
-	server->setPort(port);
+
+	// TLS is attempted unconditionally; the certificate is generated on first run. Only
+	// a failed context falls back to plaintext, and that is loud in the log because it
+	// means the session is readable on the wire.
+	bool tls = false;
+	#if WITH_OPENSSL
+		if (!bootstrapper::cert_file.empty() && !bootstrapper::key_file.empty()) {
+			ssl_options.endpoint = HSSL_SERVER;
+			ssl_options.crt_file = bootstrapper::cert_file.c_str();
+			ssl_options.key_file = bootstrapper::key_file.c_str();
+			ssl_options.verify_peer = 0;
+
+			if (server->newSslCtx(&ssl_options) == 0) {
+				server->https_port = port;
+				tls = true;
+				PLOGI.printf("Listening with TLS on %s:%d", bootstrapper::bind_address.c_str(), port);
+			} else {
+				PLOGW.printf("TLS context failed, falling back to plaintext");
+			}
+		}
+	#else
+		PLOGW.printf("Built without OpenSSL, listening in plaintext");
+	#endif
+
+	// setHost() with no argument binds 0.0.0.0, which put the anticheat channel on the
+	// network even for a loopback install. The address is loopback unless configured
+	// otherwise.
+	server->setHost(bootstrapper::bind_address.c_str());
+	if (!tls) {
+		server->setPort(port);
+	}
 	// SO_REUSEADDR is already on: hv::ServerBase::reuse_addr defaults to 1, so a socket
 	// left in TIME_WAIT by a previous instance does not refuse the rebind.
 	server->setThreadNum(4);

@@ -37,13 +37,8 @@ namespace {
 	// Separate from has_active_session on purpose. has_active_session only describes the
 	// current process, and a relaunch starts with it false while the Linux side is still
 	// holding the session the previous process left behind. ever_begun survives EndSession
-	// so a drop still queues a recreate in that state; otherwise the client replays
-	// nothing and the server keeps a session nobody re-handshook for.
+	// so a drop still has parameters to replay.
 	std::atomic<bool> has_ever_begun = false;
-
-	// Only a session that was actually started needs replacing. Set on a drop, consumed
-	// by the reconnect path so a world switch, which reconnects nothing, does not.
-	std::atomic<bool> session_needs_recreate = false;
 
 	// AddNotifyMessageToServer used to answer a hardcoded 1 for every registration, so
 	// two live registrations shared an id and a removal could not be told apart.
@@ -73,7 +68,10 @@ DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient, const EO
 		return 0;
 	}
 
+	const auto id = next_message_to_server_id.fetch_add(1);
+
 	notify_message_to_server_callback callback{};
+	callback.id = id;
 	callback.options = *options;
 	callback.client_data = client_data;
 	callback.notification_fn = notification_fn;
@@ -85,7 +83,6 @@ DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient, const EO
 	packet->options.ApiVersion = options->ApiVersion;
 	send(packet);
 
-	const auto id = next_message_to_server_id.fetch_add(1);
 	PLOGD.printf("AddNotifyMessageToServer registered: id=%llu", static_cast<unsigned long long>(id));
 	return id;
 }
@@ -140,8 +137,6 @@ DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient, const EOS_AntiCheatC
 		last_begin_mode = options->Mode;
 	}
 	has_ever_begun.store(true);
-	// The game asked for a session itself, so a pending recreate is redundant.
-	session_needs_recreate.store(false);
 
 	return EOS_Success;
 }
@@ -157,7 +152,6 @@ DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient, const EOS_AntiCheatCli
 		std::lock_guard lock(session_state_mutex);
 		has_active_session = false;
 	}
-	session_needs_recreate.store(false);
 
 	// has_ever_begun stays set: if the transport drops between this EndSession and the
 	// game's next BeginSession, the reconnect still has parameters to replay.
@@ -202,20 +196,26 @@ DummyEOS_AntiCheatClient_PollStatus(EOS_HAntiCheatClient, const void*, int* out_
 	return RESULT_NOT_FOUND;
 }
 
-// The SDK types for these are not mirrored here, so the out-parameters are taken as
-// opaque pointers or ints; all of them are ABI-identical to the real declarations.
+// The real export is (handle, options, EOS_EAntiCheatClientSystemRequirementStatus*
+// out_status) and returns EOS_EResult. This was declared with only two parameters and
+// returned the status as the return code, so the out-parameter was never written and the
+// game read uninitialized stack - which is how a healthy client got reported as
+// NotSupported. Status 1 is EOS_ACSR_Required, the answer VRChat needs.
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_AntiCheatClient_GetSystemRequirementStatus(EOS_HAntiCheatClient, const void*) {
+DummyEOS_AntiCheatClient_GetSystemRequirementStatus(EOS_HAntiCheatClient, const void*, int* out_status) {
+	if (out_status != nullptr) {
+		*out_status = 1;
+	}
 	PLOGV.printf("GetSystemRequirementStatus -> Required");
-	// EOS_ACSR_Required. As a stub this returned whatever was in EAX, and 0 is
-	// NotSupported, which reads as "anticheat unavailable".
-	return static_cast<EOS_EResult>(1);
+	return EOS_Success;
 }
 
 EOS_DECLARE_FUNC(void)
 DummyEOS_AntiCheatClient_RemoveNotifyMessageToServer(EOS_HAntiCheatClient, EOS_NotificationId id) {
 	PLOGD.printf("RemoveNotifyMessageToServer: id=%llu", static_cast<unsigned long long>(id));
-	client_packet_handler::remove_notify_message_to_server();
+	// This used to ignore the id and clear every registration, so a single removal killed
+	// all server-to-client routing.
+	client_packet_handler::remove_notify_message_to_server(id);
 }
 
 EOS_DECLARE_FUNC(unsigned int)
@@ -280,18 +280,18 @@ DummyEOS_AntiCheatClient_UnprotectMessage(EOS_HAntiCheatClient, const void* opti
 }
 
 void anticheat_session_lost_on_disconnect() {
-	// Gate on ever_begun, not has_active_session. A relaunch starts with no active
-	// session while the server is still holding the one the last process left, and
-	// that is exactly the case that has to be replaced.
 	if (!has_ever_begun.load()) {
 		return;
 	}
 
-	session_needs_recreate.store(true);
-	PLOGD.printf("Transport dropped under a live AntiCheat session, recreate queued");
+	PLOGD.printf("Transport dropped under a live AntiCheat session, awaiting the server's verdict");
 }
 
-void recreate_anticheat_session_if_needed() {
+bool anticheat_session_ever_begun() {
+	return has_ever_begun.load();
+}
+
+void recreate_anticheat_session() {
 	int32_t api_version;
 	EOS_ProductUserId user_id;
 	EOS_EAntiCheatClientMode mode;
@@ -309,13 +309,7 @@ void recreate_anticheat_session_if_needed() {
 		return;
 	}
 
-	// Consume the flag. A world switch reconnects nothing, so the game's own
-	// BeginSession is the only thing that should run there.
-	if (!session_needs_recreate.exchange(false)) {
-		return;
-	}
-
-	PLOGW.printf("Recreating AntiCheat session after a transport drop...");
+	PLOGW.printf("Recreating AntiCheat session...");
 
 	// End first. The EAC backend dropped the socket with us, so both halves are stale;
 	// a bare BeginSession would leave the remote session and the local bookkeeping

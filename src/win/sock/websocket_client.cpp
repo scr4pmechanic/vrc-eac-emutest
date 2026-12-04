@@ -24,6 +24,11 @@ namespace {
 	// which then churned the whole anticheat session on every reconnect. The deadline
 	// has to be loose enough to survive one slow round trip.
 	constexpr int PING_INTERVAL_SECONDS = 60;
+
+	// Handlers are drained by one thread and the anticheat chain is bursty but bounded.
+	// Past this the incoming packet is dropped with a warning rather than growing the
+	// queue for the rest of the run.
+	constexpr size_t MAX_PENDING_HANDLERS = 8192;
 }
 
 void websocket_client::handle_receive(std::string const& msg) {
@@ -41,61 +46,103 @@ void websocket_client::handle_receive(std::string const& msg) {
 		return;
 	}
 
-	auto handler_func = handler->get_handler_registry().try_get_handler(packet->get_id());
-	if (!handler_func.has_value()) {
+	if (!handler->get_handler_registry().try_get_handler(packet->get_id()).has_value()) {
 		PLOGW.printf("No handler registered for packet id %d", packet->get_id());
 		return;
 	}
 
-	// This runs on libhv's IO thread and calls straight into game code. A throw escaping
-	// into the C callback unwinds through libhv's event loop, so catch here.
-	try {
-		handler_func.value()(packet);
-	} catch (const std::exception& error) {
-		PLOGE.printf("Handler for packet %d threw: %s", packet->get_id(), error.what());
-	} catch (...) {
-		PLOGE.printf("Handler for packet %d threw an unknown exception", packet->get_id());
+	{
+		std::lock_guard lock(queue_mutex);
+		if (pending_handlers.size() >= MAX_PENDING_HANDLERS) {
+			PLOGW.printf("Handler queue full, dropping packet %d", packet->get_id());
+			return;
+		}
+		pending_handlers.push_back(std::move(packet));
+	}
+	queue_cv.notify_one();
+}
+
+void websocket_client::worker_loop() {
+	while (true) {
+		std::shared_ptr<packet> packet;
+		{
+			std::unique_lock lock(queue_mutex);
+			queue_cv.wait(lock, [this]() {
+				return worker_stopping || !pending_handlers.empty();
+			});
+
+			if (pending_handlers.empty()) {
+				if (worker_stopping) {
+					return;
+				}
+				continue;
+			}
+
+			packet = std::move(pending_handlers.front());
+			pending_handlers.pop_front();
+		}
+
+		const auto handler_func = handler->get_handler_registry().try_get_handler(packet->get_id());
+		if (!handler_func.has_value()) {
+			continue;
+		}
+
+		// A throw escaping into a C callback unwinds through libhv's event loop, so catch
+		// here. This is off the IO thread now, but the loop still must not die.
+		try {
+			handler_func.value()(packet);
+		} catch (const std::exception& error) {
+			PLOGE.printf("Handler for packet %d threw: %s", packet->get_id(), error.what());
+		} catch (...) {
+			PLOGE.printf("Handler for packet %d threw an unknown exception", packet->get_id());
+		}
 	}
 }
 
-void websocket_client::run(std::string const& server_address, int port) {
-	const std::string ws_address = std::format("ws://{}:{}/", server_address, port);
+void websocket_client::run(std::string const& server_address, int port, const bool use_tls) {
+	const std::string ws_address = std::format("{}://{}:{}/", use_tls ? "wss" : "ws", server_address, port);
 	PLOGI.printf("Connecting to the server: %s", ws_address.c_str());
 
-	// connected is raised before on_connected() so nothing queues into a dead channel,
-	// and dropped only when the last socket is gone so the sender holds instead of
-	// discarding. EOS_Initialize opens this socket and returns immediately; the game
+	std::thread([this] { worker_loop(); }).detach();
+
+	// live_connections is raised before on_connected() so nothing queues into a dead
+	// channel, and dropped only when the last socket is gone so the sender holds instead
+	// of discarding. EOS_Initialize opens this socket and returns immediately; the game
 	// calls EOS_Platform_Create microseconds later.
 	//
 	// The lambdas capture `this`, not `&`: ws_address is local to this call and the
 	// callbacks outlive it.
 	client.onopen = [this]() {
 		live_connections.fetch_add(1);
-		connected.store(true);
 		PLOGD.printf("Connection established");
 		if (handler != nullptr) {
 			handler->on_connected();
 		}
 	};
 	client.onclose = [this]() {
+		// Decrement only if something is actually up. A refused connect attempt delivers
+		// a close without an open, and counting that was what marked the transport down
+		// on every retry while a good socket was still live.
+		int current = live_connections.load();
+		while (current > 0 && !live_connections.compare_exchange_weak(current, current - 1)) {
+		}
+
+		if (current <= 0) {
+			PLOGD.printf("Close for a socket that never opened");
+			return;
+		}
+
 		// libhv reconnects on its own and the replacement can be open before the dying
 		// socket reports its close. Treating every close as a drop left the sender
 		// parked against a live connection and every anticheat message stuck in the
 		// queue, which reads as an anticheat that never comes back.
-		int remaining = live_connections.fetch_sub(1) - 1;
-		if (remaining < 0) {
-			live_connections.store(0);
-			remaining = 0;
-		}
-
-		if (remaining > 0) {
-			PLOGD.printf("Stale connection closed, %d still open", remaining);
+		if (current - 1 > 0) {
+			PLOGD.printf("Stale connection closed, %d still open", current - 1);
 			return;
 		}
 
-		connected.store(false);
-		// A live session is now orphaned on the Linux side. Queue the recreate so it
-		// only happens for a real drop, not for a world switch.
+		// Flag only. The server decides whether the session actually survived; the
+		// handshake reply drives the recreate, so a blip it rode out costs nothing.
 		anticheat_session_lost_on_disconnect();
 		PLOGD.printf("Connection closed");
 	};
@@ -104,7 +151,7 @@ void websocket_client::run(std::string const& server_address, int port) {
 	};
 
 	// 3 s was a long time to sit with the anticheat transport down on a localhost
-	// socket. Keep the retry tight.
+	// socket. Keep the retry tight; the grace window on the far side absorbs the churn.
 	reconn_setting_t reconn;
 	reconn_setting_init(&reconn);
 	reconn.delay_policy = 0;

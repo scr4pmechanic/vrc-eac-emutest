@@ -41,4 +41,8 @@ public:
 	static void performReceive();
 
 	static void watch_anticheat_liveness();
+
+	// Drops every live channel. Used by the handshake handler to reject a client that
+	// could not prove possession of the shared secret.
+	static void close_current();
 };

@@ -52,9 +52,10 @@ namespace anticheat_notification {
 		std::mutex held_mutex;
 		std::deque<held_message> held;
 
-		// Only a restart window is expected to use this; the cap stops a long outage
-		// from growing it without bound.
-		constexpr size_t MAX_HELD = 256;
+		// Only a restart window is expected to use this. The opening burst is the thing
+		// worth keeping and it is large, so the cap has to clear it; 256 truncated the
+		// burst itself and the challenge then never validated.
+		constexpr size_t MAX_HELD = 1024;
 
 		void hold(bool outbound, int api_version, std::string bytes) {
 			std::lock_guard lock(held_mutex);
@@ -181,6 +182,11 @@ namespace anticheat_notification {
 		}
 
 		PLOGD.printf("AntiCheatClient_AddNotifyMessageToServer bound");
+
+		// The transport is armed, so anything held during the restart window can go now.
+		// This used to live only in rebind(), which begin_session does not call, so a
+		// session that got its binding from begin_session stranded the held burst.
+		flush_held();
 	}
 
 	void rebind(int api_version) {

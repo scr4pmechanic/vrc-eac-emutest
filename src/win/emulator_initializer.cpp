@@ -2,7 +2,9 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
+#include "common/tls/self_signed_cert.h"
 #include "common/utils.h"
 #include "win/emulator_client.h"
 
@@ -100,6 +102,8 @@ EmulatorStauts emulator_initializer::init() {
 		json["ip"] = "192.168.XXX.XXX";
 		json["tcp"] = 7777;
 		json["http"] = 7778;
+		json["bind"] = "127.0.0.1";
+		json["secret"] = "";
 		json["logger"] = "debug";
 		utils::write_file(path, json.dump(4));
 
@@ -139,7 +143,21 @@ EmulatorStauts emulator_initializer::init() {
 		PLOGW.printf("config.json still holds the placeholder address, connect will fail");
 	}
 
-	client = new emulator_client(address, http_port);
+	// The server half generates the secret and the certificate on its first run; this
+	// half only reads them.
+	const auto secret = json.contains("secret") && json["secret"].is_string()
+		? json["secret"].get<std::string>()
+		: std::string();
+
+	std::string ca_file;
+	if (tls::certificate_available(utils::executable_directory(), ca_file)) {
+		PLOGD.printf("Using the generated certificate at %s", ca_file.c_str());
+	} else {
+		PLOGW.printf("No generated certificate yet, the transport will run in plaintext");
+		ca_file.clear();
+	}
+
+	client = new emulator_client(address, http_port, secret, ca_file);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }

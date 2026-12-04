@@ -56,14 +56,13 @@ include_directories(includes)
 include_directories(src)
 
 # CONFIGURE_DEPENDS so adding a file re-runs the glob instead of needing a
-# manual reconfigure.
+# manual reconfigure. Keep only headers here so .cpp files are compiled once per target.
 file(GLOB_RECURSE includes_deps CONFIGURE_DEPENDS
-        "includes/*.hpp"
-        "includes/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/includes/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/includes/*.h"
 
-        "src/common/*.cpp"
-        "src/common/*.hpp"
-        "src/common/*.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/common/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/common/*.h"
 )
 
 add_subdirectory(src/win)

@@ -1,5 +1,6 @@
 #include "emulator_client.h"
 
+#include <cstring>
 #include <format>
 #include <memory>
 
@@ -11,7 +12,9 @@
 #include "hv/requests.h"
 #include "sock/packet_sender.h"
 
-emulator_client::emulator_client(std::string address, int http_port) : address(std::move(address)), http_port(http_port), client() {
+emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file)
+	: address(std::move(address)), http_port(http_port),
+	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)), client() {
 	instance = this;
 }
 
@@ -21,7 +24,16 @@ void emulator_client::connect(int tcp_port) {
 	std::shared_ptr<packet_handler> handler = std::make_shared<client_packet_handler>(sender);
 	client.set_packet_handler(handler);
 
-	client.run(address, tcp_port);
+	if (use_tls()) {
+		// Verified against the certificate the server generated for itself, which is what
+		// makes an impostor on the port fail instead of silently succeeding.
+		ssl_options.endpoint = HSSL_CLIENT;
+		ssl_options.ca_file = ca_file.c_str();
+		ssl_options.verify_peer = 1;
+		hssl_ctx_init(&ssl_options);
+	}
+
+	client.run(address, tcp_port, use_tls());
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {
@@ -41,7 +53,8 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 	nlohmann::json serialized;
 	request->serialize(serialized);
 
-	auto res = requests::post(std::format("http://{}:{}/task", address, http_port).c_str(), serialized.dump());
+	const std::string url = std::format("{}://{}:{}/task", use_tls() ? "https" : "http", address, http_port);
+	auto res = requests::post(url.c_str(), serialized.dump());
 	if (res == nullptr) {
 		PLOGE.printf("[HTTP] The request did not complete");
 		return nullptr;
