@@ -41,10 +41,20 @@ namespace {
 	// pathological stall.
 	constexpr size_t MAX_DEFERRED_ANTICHEAT = 64;
 
-	// The chain legitimately goes quiet for ~5 s while the client computes a
-	// challenge, so a 5 s threshold fires on every handshake. 8 s clears the cadence
-	// and still catches a genuinely dead chain.
-	constexpr auto ANTICHEAT_QUIET_WARN = std::chrono::seconds(8);
+	// The chain legitimately goes quiet while the client computes a challenge, and
+	// measured idle gaps run 30-48 s between heartbeats. 8 s fired on every cycle, so
+	// the warning now only stands for a genuinely dead chain.
+	constexpr auto ANTICHEAT_QUIET_WARN = std::chrono::seconds(60);
+
+	// A previous instance killed mid-session can leave the port in TIME_WAIT, and the
+	// startup kill can still be releasing it. Retrying covers both.
+	constexpr int LISTEN_RETRY_COUNT = 30;
+	constexpr auto LISTEN_RETRY_DELAY = std::chrono::seconds(1);
+
+	// How long the main thread waits for the first client before letting the game go on.
+	// MelonLoader is still loading assemblies for ~40 s before the EOSSDK shim is even
+	// mapped, so this has to clear that.
+	constexpr auto FIRST_CONNECTION_WAIT = std::chrono::seconds(90);
 
 	std::chrono::steady_clock::time_point last_anticheat_send;
 	std::chrono::steady_clock::time_point last_anticheat_activity;
@@ -97,6 +107,34 @@ void websocket_server::note_session_boundary() {
 	reset_pacing_state();
 }
 
+void websocket_server::shutdown() {
+	// Stop first: it shuts the listener down and joins its threads, which releases the
+	// port. The join can block on a dead tunnel, which is why the console handler
+	// terminates from a separate thread rather than waiting on this.
+	if (server != nullptr) {
+		server->stop();
+	}
+
+	{
+		std::lock_guard lock(channels_mutex);
+		channels.clear();
+	}
+
+	{
+		std::lock_guard lock(send_mutex);
+		send_queued_packets.clear();
+		reset_pacing_state();
+	}
+
+	{
+		std::lock_guard lock(receive_mutex);
+		receive_queued_packets.clear();
+	}
+
+	has_active_connection = false;
+	connection_cv.notify_all();
+}
+
 void websocket_server::run_server(int port) {
 	hv::WebSocketService service;
 
@@ -114,6 +152,12 @@ void websocket_server::run_server(int port) {
 
 		connection_generation_counter.fetch_add(1);
 		has_active_connection = true;
+		// The outage counts as quiet otherwise, and the first warning after a
+		// reconnect reports the entire disconnected span.
+		{
+			std::lock_guard send_lock(send_mutex);
+			reset_pacing_state();
+		}
 		connection_cv.notify_all();
 	};
 	service.onclose = [&](const WebSocketChannelPtr& channel) {
@@ -165,20 +209,35 @@ void websocket_server::run_server(int port) {
 	};
 
 	server = std::make_shared<hv::WebSocketServer>(&service);
-	server->setHost();
-	server->setPort(port);
-	server->setThreadNum(4);
-	server->run();
+ 	server->setHost();
+ 	server->setPort(port);
+	// SO_REUSEADDR is already on: hv::ServerBase::reuse_addr defaults to 1, so a socket
+	// left in TIME_WAIT by a previous instance does not refuse the rebind.
+ 	server->setThreadNum(4);
+ 	server->run();
 }
 
 void websocket_server::launch(int port) {
 	PLOGI.printf("Starting server on %d", port);
 	std::thread([port]() {
-		run_server(port);
+		for (int attempt = 0; attempt < LISTEN_RETRY_COUNT; ++attempt) {
+			run_server(port);
+			// run() only returns on a stop, so a clean exit ends the retries.
+			if (has_active_connection.load()) {
+				return;
+			}
+			PLOGE.printf("Listen on %d did not come up, retrying in %llds",
+				port, static_cast<long long>(LISTEN_RETRY_DELAY.count()));
+			std::this_thread::sleep_for(LISTEN_RETRY_DELAY);
+		}
+		PLOGE.printf("Giving up on port %d after %d attempts", port, LISTEN_RETRY_COUNT);
 	}).detach();
 
 	PLOGI.printf("Waiting for a connection...");
-	wait_for_connection();
+	if (!wait_for_connection(FIRST_CONNECTION_WAIT)) {
+		PLOGW.printf("No client after %llds, carrying on without one",
+			static_cast<long long>(FIRST_CONNECTION_WAIT.count()));
+	}
 }
 
 void websocket_server::send_packet(const std::shared_ptr<packet>& packet) {
@@ -194,13 +253,13 @@ uint32_t websocket_server::connection_generation() {
 	return connection_generation_counter.load();
 }
 
-void websocket_server::wait_for_connection() {
+bool websocket_server::wait_for_connection(std::chrono::seconds timeout) {
 	if (has_connection()) {
-		return;
+		return true;
 	}
 
 	std::unique_lock lock(connection_mutex);
-	connection_cv.wait(lock, []() {
+	return connection_cv.wait_for(lock, timeout, []() {
 		return has_active_connection.load();
 	});
 }

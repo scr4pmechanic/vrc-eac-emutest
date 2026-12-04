@@ -11,34 +11,45 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
+#include <string>
 #include <thread>
 
-#include "melon_log.h"
-
 namespace {
+	// Bright green, kept distinct from the tag.
+	constexpr WORD TIME_ATTRIBUTE = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+	// Every bracket and the function name. MelonLoader writes its text in LightGray,
+	// which is the console's plain white - no intensity bit.
+	constexpr WORD BRACKET_ATTRIBUTE = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
+	// The tag is light blue. Bright blue alone is the dark blue slot in Wine's palette.
 	constexpr WORD TAG_ATTRIBUTE = FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
 	constexpr WORD WARNING_ATTRIBUTE = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
 	constexpr WORD ERROR_ATTRIBUTE = FOREGROUND_RED | FOREGROUND_INTENSITY;
 
+	std::string melon_log_path;
 	std::string fallback_path;
 
-	std::wstring timestamp() {
+	// Digits only: the brackets around them are written in the bracket colour so they
+	// do not inherit the green.
+	std::wstring time_digits() {
 		SYSTEMTIME now{};
 		GetLocalTime(&now);
 
 		std::wostringstream ss;
-		ss << L"[" << std::setfill(L'0')
+		ss << std::setfill(L'0')
 			<< std::setw(2) << now.wHour << L":"
 			<< std::setw(2) << now.wMinute << L":"
 			<< std::setw(2) << now.wSecond << L"."
-			<< std::setw(3) << now.wMilliseconds << L"] ";
+			<< std::setw(3) << now.wMilliseconds;
 		return ss.str();
 	}
 
-	// MelonLoader's shape: [time] [section] message. The function name replaces the
-	// free-text part so a record still says where it came from.
+	std::wstring timestamp() {
+		return L"[" + time_digits() + L"]";
+	}
+
+	// MelonLoader's shape: [time] [section] message.
 	std::wstring prefix(const char* function) {
-		return timestamp() + L"[eac-emu] [" + plog::util::toWide(function != nullptr ? function : "") + L"] ";
+		return timestamp() + L" [eac-emu] [" + plog::util::toWide(function != nullptr ? function : "") + L"] ";
 	}
 
 	std::wstring game_directory() {
@@ -110,21 +121,20 @@ namespace {
 		return false;
 	}
 
-	bool stdout_is_usable() {
-		const auto handle = GetStdHandle(STD_OUTPUT_HANDLE);
-		return handle != nullptr && handle != INVALID_HANDLE_VALUE;
-	}
-
 	void ensure_console() {
-		if (stdout_is_usable()) {
+		// A valid stdout handle does not mean a console exists: under Proton the game
+		// inherits one from the launcher while having no window at all. Only a real
+		// console satisfies this.
+		if (GetConsoleWindow() != nullptr) {
 			return;
 		}
 
-		if (GetConsoleWindow() == nullptr) {
-			if (!AttachConsole(GetCurrentProcessId())) {
-				AllocConsole();
-			}
+		// Own window. AttachConsole is skipped on purpose: the parent is the Proton or
+		// Wine wrapper, whose console is not the one on the user's desktop.
+		if (!AllocConsole()) {
+			return;
 		}
+		SetConsoleTitleA("EAC Emulator");
 
 		FILE* reopened = nullptr;
 		freopen_s(&reopened, "CONOUT$", "w", stdout);
@@ -132,21 +142,35 @@ namespace {
 		freopen_s(&reopened, "CONIN$", "r", stdin);
 	}
 
+	void write_segment(HANDLE out, WORD attribute, const std::wstring& text) {
+		if (text.empty()) {
+			return;
+		}
+
+		SetConsoleTextAttribute(out, attribute);
+		DWORD written = 0;
+		WriteConsoleW(out, text.c_str(), static_cast<DWORD>(text.size()), &written, nullptr);
+	}
+
 	class ConsoleSink : public plog::IAppender {
 	public:
 		void write(const plog::Record& record) override {
-			const std::wstring lead = prefix(record.getFunc());
-			const std::wstring body = plog::util::toWide(record.getMessage()) + L"\n";
-
 			plog::util::MutexLock lock(m_mutex);
 			if (!ensure()) {
 				return;
 			}
 
-			CONSOLE_SCREEN_BUFFER_INFO info{};
-			const WORD original = GetConsoleScreenBufferInfo(m_out, &info) ? info.wAttributes : TAG_ATTRIBUTE;
+			// Written in pieces so each run of text can carry its own attribute: white
+			// brackets, green time, white function, light blue tag.
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"[");
+			write_segment(m_out, TIME_ATTRIBUTE, time_digits());
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
+			write_segment(m_out, TAG_ATTRIBUTE, L"eac-emu");
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
+			write_segment(m_out, BRACKET_ATTRIBUTE, plog::util::toWide(record.getFunc() != nullptr ? record.getFunc() : ""));
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"] ");
 
-			WORD body_attribute = original;
+			WORD body_attribute = BRACKET_ATTRIBUTE;
 			switch (record.getSeverity()) {
 			case plog::warning:
 				body_attribute = WARNING_ATTRIBUTE;
@@ -159,12 +183,8 @@ namespace {
 				break;
 			}
 
-			DWORD written = 0;
-			SetConsoleTextAttribute(m_out, TAG_ATTRIBUTE);
-			WriteConsoleW(m_out, lead.c_str(), static_cast<DWORD>(lead.size()), &written, nullptr);
-			SetConsoleTextAttribute(m_out, body_attribute);
-			WriteConsoleW(m_out, body.c_str(), static_cast<DWORD>(body.size()), &written, nullptr);
-			SetConsoleTextAttribute(m_out, original);
+			write_segment(m_out, body_attribute, plog::util::toWide(record.getMessage()) + L"\n");
+			SetConsoleTextAttribute(m_out, BRACKET_ATTRIBUTE);
 		}
 
 	private:
@@ -173,7 +193,7 @@ namespace {
 				return true;
 			}
 
-			m_out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ,
+			m_out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ,
 				nullptr, OPEN_EXISTING, 0, nullptr);
 			if (m_out == INVALID_HANDLE_VALUE) {
 				m_out = nullptr;
@@ -190,15 +210,26 @@ namespace {
 	public:
 		void write(const plog::Record& record) override {
 			const std::wstring line = prefix(record.getFunc()) + plog::util::toWide(record.getMessage()) + L"\n";
+			const auto utf8 = to_utf8(line);
 
 			plog::util::MutexLock lock(m_mutex);
 			if (!ensure()) {
 				return;
 			}
 
-			const auto utf8 = to_utf8(line);
 			DWORD written = 0;
-			WriteFile(m_file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+			if (WriteFile(m_file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr)) {
+				return;
+			}
+
+			// MelonLoader rotates the file at startup; the handle goes stale when it
+			// recreates it. Reopen once and drop the record if that fails too.
+			CloseHandle(m_file);
+			m_file = INVALID_HANDLE_VALUE;
+			m_tried = false;
+			if (ensure()) {
+				WriteFile(m_file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+			}
 		}
 
 	private:
@@ -208,16 +239,28 @@ namespace {
 			}
 			m_tried = true;
 
-			const auto wide = to_wide(fallback_path);
-			if (wide.empty()) {
-				return false;
-			}
+			// MelonLoader's own file first so the record lands in Latest.log, then the
+			// standalone file if that one cannot be shared.
+			for (const auto* candidate : { &melon_log_path, &fallback_path }) {
+				if (candidate->empty()) {
+					continue;
+				}
 
-			// FILE_APPEND_DATA puts every write at the true end of file, so several
-			// writers can share the handle without seeking.
-			m_file = CreateFileW(wide.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-				nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-			return m_file != INVALID_HANDLE_VALUE;
+				const auto wide = to_wide(*candidate);
+				if (wide.empty()) {
+					continue;
+				}
+
+				// FILE_APPEND_DATA puts every write at the true end of file, so the
+				// loader's handle and ours can share it without seeking.
+				m_file = CreateFileW(wide.c_str(), FILE_APPEND_DATA,
+					FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+					nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+				if (m_file != INVALID_HANDLE_VALUE) {
+					return true;
+				}
+			}
+			return false;
 		}
 
 		plog::util::Mutex m_mutex;
@@ -235,38 +278,20 @@ namespace {
 		return &sink;
 	}
 
-	// Routes to MelonLoader when it is the host and the host allows it, and to the
-	// console and file sinks otherwise. The MelonLoader decision is taken on the first
-	// record because the loader is not mapped yet when this DLL attaches.
+	// Console and file are both written directly. MelonLogger would format the line
+	// itself and decide the colours, which leaves the timestamp, brackets and section
+	// unchangeable, so the loader is only used to locate its log file.
 	class Router : public plog::IAppender {
 	public:
-		explicit Router(bool allow_melon_loader) : m_allow_melon_loader(allow_melon_loader) {
-		}
-
 		void write(const plog::Record& record) override {
-			if (!m_resolved) {
-				m_resolved = true;
-				m_use_melon = m_allow_melon_loader && is_melon_loader() && melon_log::bind();
-			}
-
-			if (m_use_melon && melon_log::is_bound()) {
-				melon_log::write(record.getSeverity(), record.getFunc(), plog::util::toWide(record.getMessage()));
-				return;
-			}
-
 			ensure_console();
 			console_sink()->write(record);
 			file_sink()->write(record);
 		}
-
-	private:
-		bool m_allow_melon_loader;
-		bool m_resolved = false;
-		bool m_use_melon = false;
 	};
 
-	Router* router(bool allow_melon_loader) {
-		static Router instance(allow_melon_loader);
+	Router* router() {
+		static Router instance;
 		return &instance;
 	}
 }
@@ -287,19 +312,25 @@ void utils::init_logging(const char* app_name, bool allow_melon_loader) {
 	if (!dir.empty()) {
 		const std::wstring name(app_name, app_name + std::strlen(app_name));
 		fallback_path = to_utf8(dir + L"\\" + name + L".log");
+
+		if (allow_melon_loader && is_melon_loader()) {
+			const auto logs = dir + L"\\MelonLoader";
+			// Fails when it already exists, which is the normal case.
+			CreateDirectoryW(logs.c_str(), nullptr);
+			melon_log_path = to_utf8(logs + L"\\Latest.log");
+		}
 	} else {
 		fallback_path = std::string(app_name) + ".log";
 	}
 
-	// The MelonLoader path resolves its console on the first record, once the loader is
-	// mapped. A standalone host has no console yet, so it is created here for the plain
-	// printf calls that follow.
+	// A standalone host has no console yet, so it is created here for the plain printf
+	// calls that follow. On the loader side the record path allocates it lazily.
 	if (!allow_melon_loader) {
 		ensure_console();
 	}
 
 	auto& logger = plog::init(plog::debug, nullptr);
-	logger.addAppender(router(allow_melon_loader));
+	logger.addAppender(router());
 }
 
 void utils::set_log_level(plog::Severity severity) {

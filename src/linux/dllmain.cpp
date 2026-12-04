@@ -1,7 +1,9 @@
 #include <Windows.h>
 #include <plog/Log.h>
+#include <tlhelp32.h>
 
 #include <cstdio>
+#include <cwchar>
 #include <optional>
 #include <string>
 
@@ -11,6 +13,7 @@
 #include "common/utils.h"
 #include "forwarding/forwarder.h"
 #include "json.hpp"
+#include "servers/websocket_server.h"
 
 namespace {
 	// Shares config.json with the Windows-side DLL, which writes a nested ports object.
@@ -61,6 +64,83 @@ namespace {
 		}
 		return plog::none;
 	}
+
+	// A killed session leaves the old game alive with 7777 still bound. The new instance
+	// then sits in wait_for_connection() and the game never gets past init, which looks
+	// like VRChat refusing to open until the machine is restarted. Clear the old one.
+	void terminate_stale_instances() {
+		const DWORD self = GetCurrentProcessId();
+		const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+		if (snapshot == INVALID_HANDLE_VALUE) {
+			return;
+		}
+
+		PROCESSENTRY32W entry{};
+		entry.dwSize = sizeof(entry);
+
+		int killed = 0;
+		if (Process32FirstW(snapshot, &entry)) {
+			do {
+				if (entry.th32ProcessID == self || _wcsicmp(entry.szExeFile, L"VRChat.exe") != 0) {
+					continue;
+				}
+
+				const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, entry.th32ProcessID);
+				if (process == nullptr) {
+					continue;
+				}
+
+				PLOGW.printf("Terminating stale instance (pid %lu)", static_cast<unsigned long>(entry.th32ProcessID));
+				TerminateProcess(process, 0);
+				WaitForSingleObject(process, 3000);
+				CloseHandle(process);
+				++killed;
+			} while (Process32NextW(snapshot, &entry));
+		}
+		CloseHandle(snapshot);
+
+		if (killed > 0) {
+			PLOGI.printf("Cleared %d stale instance(s)", killed);
+		}
+	}
+
+	// Runs off the handler thread. The main loop is told to stop and the listener is
+	// closed; then the loop is waited on rather than assumed, because the wineserver
+	// only tears the prefix down on a normal exit and a fixed sleep would race it.
+	DWORD WINAPI shutdown_thread(LPVOID) {
+		bootstrapper::request_shutdown();
+		websocket_server::shutdown();
+
+		// The loop ticks at 30 fps, so leaving takes a frame at most unless it is stuck.
+		for (int i = 0; i < 50 && !bootstrapper::has_stopped(); ++i) {
+			Sleep(100);
+		}
+
+		if (!bootstrapper::has_stopped()) {
+			PLOGE.printf("Main loop did not stop, terminating");
+			TerminateProcess(GetCurrentProcess(), 0);
+			return 0;
+		}
+
+		// Unity unwinds from WinMain here. Give the real shutdown a moment, then force it.
+		Sleep(3000);
+
+		PLOGE.printf("Game did not exit after the loop stopped, terminating");
+		TerminateProcess(GetCurrentProcess(), 0);
+		return 0;
+	}
+
+	// Dummy_WinMain never returns, so nothing closes the listener on its own.
+	BOOL WINAPI on_console_ctrl(DWORD type) {
+		if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT && type != CTRL_CLOSE_EVENT
+			&& type != CTRL_LOGOFF_EVENT && type != CTRL_SHUTDOWN_EVENT) {
+			return FALSE;
+		}
+
+		PLOGI.printf("Console closing, stopping the main loop");
+		CloseHandle(CreateThread(nullptr, 0, shutdown_thread, nullptr, 0, nullptr));
+		return TRUE;
+	}
 }
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
@@ -74,6 +154,8 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
 
 	utils::init_logging("eac-emulator-linux", false);
 	printf("Console Initialized\n");
+
+	SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
 	std::optional<std::string> config = utils::read_file("config.json");
 	if (!config.has_value()) {
@@ -95,6 +177,8 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD fdwReason, LPVOID) {
 
 	nlohmann::json json = nlohmann::json::parse(config.value());
 	utils::set_log_level(parse_severity(json));
+
+	terminate_stale_instances();
 	bootstrapper::main(read_port(json, "tcp", "tcp", 7777), read_port(json, "http", "http", 7778));
 
 	return TRUE;

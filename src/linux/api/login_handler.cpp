@@ -26,6 +26,31 @@ namespace {
 	// Two auths in flight also complete out of order, so the whole handler is
 	// serialized: the repeat waits for the first to finish instead of racing it.
 	std::mutex login_mutex;
+
+	std::string last_key;
+	std::shared_ptr<login_response> last_result;
+	std::chrono::steady_clock::time_point last_result_time;
+	bool last_result_valid = false;
+
+	// The retry lands well inside this; a deliberate re-login after a pause does not.
+	constexpr auto LOGIN_REPLAY_WINDOW = std::chrono::seconds(2);
+
+	// The token is a JWT minted fresh per call: same subject, different nonce. The
+	// payload opens with the stable user id, so a prefix identifies the caller.
+	std::string make_login_key(const login_request& request) {
+		if (!request.has_credentials) {
+			return {};
+		}
+
+		const std::string token = request.credentials.Token.c_str();
+		const auto payload = token.find('.');
+		if (payload == std::string::npos) {
+			return std::to_string(request.credentials.Type) + ":" + token;
+		}
+
+		constexpr size_t KEY_PREFIX = 48;
+		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, KEY_PREFIX);
+	}
 }
 
 void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) {
@@ -50,6 +75,33 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	auto request_login = std::static_pointer_cast<login_request>(request);
 
 	std::lock_guard login_lock(login_mutex);
+
+	const std::string cache_key = make_login_key(*request_login);
+	const auto now = std::chrono::steady_clock::now();
+
+	if (!cache_key.empty() && last_result_valid && cache_key == last_key &&
+		now - last_result_time < LOGIN_REPLAY_WINDOW) {
+		PLOGD.printf("Repeat login for the same account, replaying the cached result");
+
+		// Replay through the same callback so the response shape cannot drift from
+		// the real path.
+		vlock<std::shared_ptr<login_response>> replay_lock;
+		EOS_Connect_LoginCallbackInfo replay{};
+		replay.ResultCode = last_result->result_code;
+		replay.LocalUserId = last_result->local_user_id;
+		replay.ContinuanceToken = last_result->continuance_token;
+		replay.ClientData = &replay_lock;
+		request_login_callback(&replay);
+		return replay_lock.wait();
+	}
+
+	if (!cache_key.empty() && last_result_valid) {
+		// Only reachable on a key change or after the window: an account switch, or a
+		// retry that arrived too late. The key is short, so the line stays readable.
+		PLOGD.printf("Login cache miss: key='%s' cached='%s' age=%lld ms",
+			cache_key.c_str(), last_key.c_str(),
+			static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - last_result_time).count()));
+	}
 
 	// One line plus the token at verbose. The full JWT at info was a 351 character
 	// blob twice per launch.
@@ -133,5 +185,17 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		return response;
 	}
 
-	return lock.get();
+	auto response = lock.get();
+
+	// Cache anything the game can act on: a success, or an InvalidUser carrying a
+	// continuance token. A transient error is not cached, so a real retry re-auths.
+	if (response && !cache_key.empty() &&
+		(response->result_code == EOS_Success || response->continuance_token != 0)) {
+		last_key = cache_key;
+		last_result = response;
+		last_result_valid = true;
+		last_result_time = std::chrono::steady_clock::now();
+	}
+
+	return response;
 }

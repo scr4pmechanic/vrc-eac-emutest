@@ -8,6 +8,14 @@ class bootstrapper {
 
 	static void hook_winmain();
 
-   public:
-	static void main(int tcp_port, int http_port);
+     public:
+	// Clears the loop flag so Dummy_WinMain can return and Unity can shut down normally.
+	static void request_shutdown();
+
+ 	static bool is_running();
+ 
+	// True once the loop has actually left and WinMain is about to return.
+	static bool has_stopped();
+
+ 	static void main(int tcp_port, int http_port);
 };

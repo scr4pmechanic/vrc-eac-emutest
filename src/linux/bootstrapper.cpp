@@ -5,6 +5,8 @@
 #include <plog/Log.h>
 #include <shlwapi.h>
 
+#include <atomic>
+
 #include "api/api_handler_registry.h"
 #include "common/eos/eos_anticheat_types.h"
 #include "eos/eos.h"
@@ -14,6 +16,29 @@
 #include "handlers/notification/notify_message_to_server_handler.h"
 #include "servers/http_server.h"
 #include "servers/websocket_server.h"
+
+namespace {
+	// Dummy_WinMain never returns on its own, so a console close had no way to let the
+	// game exit. Clearing this makes the loop fall out and WinMain return, which is the
+	// only path that lets Proton tear the prefix down normally.
+	std::atomic<bool> running = true;
+
+	// Set once the loop is behind us. The shutdown thread waits on this instead of
+	// guessing at a sleep, so it can tell a real unwind from a stuck loop.
+	std::atomic<bool> stopped = false;
+}
+
+void bootstrapper::request_shutdown() {
+	running = false;
+}
+
+bool bootstrapper::is_running() {
+	return running.load();
+}
+
+bool bootstrapper::has_stopped() {
+	return stopped.load();
+}
 
 int bootstrapper::Dummy_WinMain() {
 	handler_registry::init();
@@ -27,7 +52,7 @@ int bootstrapper::Dummy_WinMain() {
 	bool was_connected = false;
 	bool last_nominal = true;
 
-	while (true) {
+	while (running.load()) {
 		const bool connected = websocket_server::has_connection();
 
 		if (was_connected && !connected) {
@@ -79,6 +104,10 @@ int bootstrapper::Dummy_WinMain() {
 			eos_platform::tick();
 		}
 	}
+
+	stopped = true;
+	PLOGI.printf("Main loop stopped, returning from WinMain");
+	return 0;
 }
 
 void bootstrapper::hook_winmain() {

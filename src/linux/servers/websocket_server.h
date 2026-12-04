@@ -2,6 +2,7 @@
 
 #include <common/protocol/packet.h>
 
+#include <chrono>
 #include <cstdint>
 #include <future>
 
@@ -10,6 +11,11 @@ public:
 	static void launch(int port);
 
 	static void run_server(int port);
+
+	// Stops the listener and drops every queued packet. Dummy_WinMain never returns, so
+	// nothing else releases the port: without this the console close left the game
+	// running with 7777 still bound and a relaunch failed until a restart.
+	static void shutdown();
 
 	static void send_packet(const std::shared_ptr<packet>& packet);
 
@@ -24,7 +30,9 @@ public:
 	// session, not the one starting now.
 	static void note_session_boundary();
 
-	static void wait_for_connection();
+	// Bounded on purpose. The caller is the game's main thread and must not be parked
+	// forever when the port is still held by a previous instance. False on timeout.
+	static bool wait_for_connection(std::chrono::seconds timeout);
 
 	static void tick();
 

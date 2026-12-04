@@ -11,7 +11,7 @@ namespace melon_log {
 
 	bool is_bound();
 
-	// Writes one record through MelonLogger. Unbinds permanently if the invoke throws,
-	// so a mid-session failure falls back instead of raising one exception per line.
+	// Writes one record through MelonLogger. Drops the binding if the invoke throws;
+	// the caller retries bind() on a budget instead of raising one exception per line.
 	void write(plog::Severity severity, const char* function, const std::wstring& message);
 }
