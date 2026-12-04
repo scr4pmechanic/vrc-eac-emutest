@@ -54,8 +54,16 @@ void eos_platform::create_platform(EOS_Platform_Options const& options) {
 }
 
 void eos_platform::release_platform() {
-	if (!platform_created) {
-		return;
+	EOS_HPlatform platform;
+	{
+		std::lock_guard lock(platform_mutex);
+		platform = hPlatform;
+		if (platform == NULL) {
+			return;
+		}
+		// Clear it up front so a concurrent create/release can't double-release,
+		// and so tick/interface getters stop handing out the dying handle.
+		hPlatform = NULL;
 	}
 
 	using EOS_Platform_Release = void(EOS_CALL*)(EOS_HPlatform);
@@ -63,15 +71,18 @@ void eos_platform::release_platform() {
 		eos_utils::get_eos_proc_addr("EOS_Platform_Release"));
 	if (!eos_platform_release) {
 		PLOGF.printf("Could not resolve EOS_Platform_Release");
+		// Put the still-live handle back so tick/interface lookups keep working.
+		{
+			std::lock_guard lock(platform_mutex);
+			hPlatform = platform;
+		}
+		platform_created_cv.notify_all();
 		return;
 	}
 
-	if (platform_handle != 0) {
-		eos_platform_release(platform_handle);
-	}
-
-	platform_handle = 0;
-	platform_created = false;
+	// Called outside the lock: EOS_Platform_Release can synchronously run
+	// callbacks that re-enter tick()/get_connect_interface().
+	eos_platform_release(platform);
 	PLOGD.printf("Platform released");
 }
 

@@ -57,6 +57,22 @@ namespace {
 		}
 		return plog::none;
 	}
+
+	// The game's working directory under Proton and Steam is frequently not the game
+	// folder, so a bare "config.json" resolves somewhere else. Always use the executable.
+	std::string config_path() {
+		const auto dir = utils::executable_directory();
+		if (dir.empty()) {
+			return "config.json";
+		}
+		return dir + "\\config.json";
+	}
+
+	// Invalid ports and addresses used to fall through to the constructor and only show
+	// up as a connect that never completes.
+	bool valid_port(int port) {
+		return port > 0 && port <= 65535;
+	}
 }
 
 emulator_client* client;
@@ -69,14 +85,15 @@ EmulatorStauts emulator_initializer::init() {
 		return EmulatorStauts::OK;
 	}
 
-	std::optional<std::string> config = utils::read_file("config.json");
+	const auto path = config_path();
+	std::optional<std::string> config = utils::read_file(path);
 	if (!config.has_value()) {
 		nlohmann::json json;
 		json["ip"] = "192.168.XXX.XXX";
 		json["tcp"] = 7777;
 		json["http"] = 7778;
 		json["logger"] = "debug";
-		utils::write_file("config.json", json.dump(4));
+		utils::write_file(path, json.dump(4));
 
 		printf("\n\r\n\r");
 		printf("+========================================================+\n\r");
@@ -86,7 +103,22 @@ EmulatorStauts emulator_initializer::init() {
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
-	nlohmann::json json = nlohmann::json::parse(config.value());
+	// parse() throws on malformed input, and nothing above it catches, so a stray comma
+	// in a hand-edited file would take the process down through DllMain-adjacent code.
+	nlohmann::json json;
+	try {
+		json = nlohmann::json::parse(config.value());
+	} catch (const std::exception& error) {
+		PLOGE.printf("config.json is not valid JSON: %s", error.what());
+		printf("\n\r\n\rconfig.json is not valid JSON: %s\n\r", error.what());
+		return EmulatorStauts::REQUIRED_CLOSE;
+	}
+
+	if (!json.is_object()) {
+		PLOGE.printf("config.json does not contain an object");
+		return EmulatorStauts::REQUIRED_CLOSE;
+	}
+
 	utils::set_log_level(parse_severity(json));
 
 	const auto http_port = read_port(json, "http", "http", 7778);
@@ -94,6 +126,15 @@ EmulatorStauts emulator_initializer::init() {
 	const auto address = json.contains("ip") && json["ip"].is_string()
 		? json["ip"].get<std::string>()
 		: std::string("127.0.0.1");
+
+	if (!valid_port(http_port) || !valid_port(tcp_port)) {
+		PLOGE.printf("config.json has an out of range port: http=%d tcp=%d", http_port, tcp_port);
+		return EmulatorStauts::REQUIRED_CLOSE;
+	}
+
+	if (address.empty() || address == "192.168.XXX.XXX") {
+		PLOGW.printf("config.json still holds the placeholder address, connect will fail");
+	}
 
 	client = new emulator_client(address, http_port);
 	client->connect(tcp_port);

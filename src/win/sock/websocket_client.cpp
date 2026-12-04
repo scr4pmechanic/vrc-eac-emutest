@@ -6,6 +6,7 @@
 
 #include "websocket_client.h"
 
+#include <exception>
 #include <format>
 #include <string>
 
@@ -46,7 +47,15 @@ void websocket_client::handle_receive(std::string const& msg) {
 		return;
 	}
 
-	handler_func.value()(packet);
+	// This runs on libhv's IO thread and calls straight into game code. A throw escaping
+	// into the C callback unwinds through libhv's event loop, so catch here.
+	try {
+		handler_func.value()(packet);
+	} catch (const std::exception& error) {
+		PLOGE.printf("Handler for packet %d threw: %s", packet->get_id(), error.what());
+	} catch (...) {
+		PLOGE.printf("Handler for packet %d threw an unknown exception", packet->get_id());
+	}
 }
 
 void websocket_client::run(std::string const& server_address, int port) {

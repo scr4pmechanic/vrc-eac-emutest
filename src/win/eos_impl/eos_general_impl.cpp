@@ -30,6 +30,10 @@ namespace {
 	int32_t last_initialize_api_version = 0;
 	nullable_string last_product_name;
 	nullable_string last_product_version;
+
+	// EOS_LimitExceeded in the SDK header; eos_general_types.h only carries the codes
+	// this project uses elsewhere.
+	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
 }
 
 // Every unimplemented export lands here. Naming the caller is the only way to know
@@ -102,7 +106,7 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 		system("pause");
 		exit(1);
 	}
-	
+
 	// The game reaches here only after the runtime is up, so this is the first point the
 	// loader logger can actually be resolved. Everything logged from DllMain onwards is
 	// replayed through it here.
@@ -166,11 +170,12 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 		return eos_result::InvalidParameters;
 	}
 
-	const int32_t capacity = *in_out_buffer_length;
-	if (capacity <= 0) {
+	const int32_t capacity_signed = *in_out_buffer_length;
+	if (capacity_signed <= 0) {
 		PLOGE.printf("EOS_ProductUserId_ToString called with zero capacity");
 		return eos_result::InvalidParameters;
 	}
+	const auto capacity = static_cast<size_t>(capacity_signed);
 
 	auto* client = emulator_client::get_instance();
 	if (client == nullptr) {
@@ -195,21 +200,26 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 		return response->result;
 	}
 
-	// The length field is in/out: never write past the caller's capacity, and only
-	// terminate when there is room for the terminator. The old copy used
-	// buffer_size + 1 against whatever capacity was handed in.
+	// The length field is in/out and, per the SDK contract, always carries the size the
+	// caller needs including the terminator - so a too-small buffer can be retried at
+	// the right size instead of guessed at. Never write past capacity, and only
+	// terminate when there is room for the terminator.
 	const size_t needed = response->buffer.length();
-	const size_t room = static_cast<size_t>(capacity - 1);
-	const size_t writable = needed < room ? needed : room;
+	const size_t required = needed + 1;
 
-	memcpy(out_buffer, response->buffer.c_str(), writable);
-	out_buffer[writable] = '\0';
-	*in_out_buffer_length = static_cast<int32_t>(writable);
+	*in_out_buffer_length = static_cast<int32_t>(required);
 
-	if (writable < needed) {
-		PLOGW.printf("ProductUserId string truncated: %zu of %zu bytes", writable, needed);
+	if (capacity < required) {
+		const size_t writable = capacity - 1;
+		memcpy(out_buffer, response->buffer.c_str(), writable);
+		out_buffer[writable] = '\0';
+		PLOGW.printf("ProductUserId string truncated: %zu of %zu bytes (needs %zu)", writable, needed, required);
+		return RESULT_LIMIT_EXCEEDED;
 	}
-	PLOGI.printf("Writing: ProductUserId=%s len=%zu", out_buffer, writable);
+
+	memcpy(out_buffer, response->buffer.c_str(), needed);
+	out_buffer[needed] = '\0';
+	PLOGI.printf("Writing: ProductUserId=%s len=%zu", out_buffer, required);
 
 	return response->result;
 }

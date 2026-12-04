@@ -24,6 +24,11 @@ public:
 
 	static void sleep(unsigned int ms);
 
+	// Directory holding the running executable, UTF-8, without a trailing separator.
+	// Relative paths resolved against the process working directory break under Proton
+	// and Steam, so anything the game has to find by name is opened through this.
+	static std::string executable_directory();
+
 	static std::optional<std::string> read_file(const std::string& path);
 
 	static bool write_file(const std::string& path, const std::string& content);

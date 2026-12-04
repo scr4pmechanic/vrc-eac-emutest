@@ -23,8 +23,10 @@
 
 namespace {
 	// eos_general_types.h only carries the result codes this project uses. EOS_NotFound
-	// is the documented "no violation" answer from PollStatus.
+	// is the documented "no violation" answer from PollStatus; EOS_LimitExceeded is the
+	// documented answer when an output buffer is too small.
 	constexpr EOS_EResult RESULT_NOT_FOUND = 12;
+	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
 
 	std::mutex session_state_mutex;
 	bool has_active_session = false;
@@ -42,6 +44,10 @@ namespace {
 	// Only a session that was actually started needs replacing. Set on a drop, consumed
 	// by the reconnect path so a world switch, which reconnects nothing, does not.
 	std::atomic<bool> session_needs_recreate = false;
+
+	// AddNotifyMessageToServer used to answer a hardcoded 1 for every registration, so
+	// two live registrations shared an id and a removal could not be told apart.
+	std::atomic<EOS_NotificationId> next_message_to_server_id = 1;
 
 	struct integrity_violation_registration {
 		EOS_NotificationId id;
@@ -79,8 +85,9 @@ DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient, const EO
 	packet->options.ApiVersion = options->ApiVersion;
 	send(packet);
 
-	PLOGD.printf("AddNotifyMessageToServer registered");
-	return 1;
+	const auto id = next_message_to_server_id.fetch_add(1);
+	PLOGD.printf("AddNotifyMessageToServer registered: id=%llu", static_cast<unsigned long long>(id));
+	return id;
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
@@ -212,12 +219,14 @@ DummyEOS_AntiCheatClient_RemoveNotifyMessageToServer(EOS_HAntiCheatClient, EOS_N
 }
 
 EOS_DECLARE_FUNC(unsigned int)
-DummyEOS_AntiCheatClient_GetProtectMessageOutputLength(EOS_HAntiCheatClient, const void* options, unsigned int out_length_bytes) {
-	// options is EOS_AntiCheatClient_GetProtectMessageOutputLengthOptions
+DummyEOS_AntiCheatClient_GetProtectMessageOutputLength(EOS_HAntiCheatClient, const void* options) {
+	// The export takes only (handle, options); the old third parameter was read out of a
+	// register that does not carry it, so the fallback length was junk. options is
+	// EOS_AntiCheatClient_GetProtectMessageOutputLengthOptions
 	// { ApiVersion, DataLengthBytes } - the length is the second field.
 	struct length_options { int api_version; unsigned int data_length_bytes; };
 	const auto* typed = static_cast<const length_options*>(options);
-	const unsigned int length = typed != nullptr ? typed->data_length_bytes : out_length_bytes;
+	const unsigned int length = typed != nullptr ? typed->data_length_bytes : 0;
 	PLOGV.printf("GetProtectMessageOutputLength -> %u", length);
 	return length;
 }
@@ -232,8 +241,12 @@ DummyEOS_AntiCheatClient_ProtectMessage(EOS_HAntiCheatClient, const void* option
 		return eos_result::InvalidParameters;
 	}
 
+	// A short output buffer is EOS_LimitExceeded, not a parameter error: the caller is
+	// expected to retry at the size GetProtectMessageOutputLength reported.
 	if (typed->data_length_bytes > typed->out_buffer_size_bytes) {
-		return eos_result::InvalidParameters;
+		PLOGW.printf("ProtectMessage buffer too small: %u > %u",
+			typed->data_length_bytes, typed->out_buffer_size_bytes);
+		return RESULT_LIMIT_EXCEEDED;
 	}
 
 	// Passthrough: the protection layer is not emulated, so the payload is copied
@@ -255,7 +268,9 @@ DummyEOS_AntiCheatClient_UnprotectMessage(EOS_HAntiCheatClient, const void* opti
 	}
 
 	if (typed->data_length_bytes > typed->out_buffer_size_bytes) {
-		return eos_result::InvalidParameters;
+		PLOGW.printf("UnprotectMessage buffer too small: %u > %u",
+			typed->data_length_bytes, typed->out_buffer_size_bytes);
+		return RESULT_LIMIT_EXCEEDED;
 	}
 
 	std::memcpy(out_buffer, typed->data, typed->data_length_bytes);
