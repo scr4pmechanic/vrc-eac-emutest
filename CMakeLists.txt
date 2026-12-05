@@ -65,5 +65,71 @@ file(GLOB_RECURSE includes_deps CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/common/*.h"
 )
 
+find_package(OpenSSL QUIET)
+
+# OpenSSL must not be a load-time dependency.
+#
+# version.dll is loaded by the game before anything else runs, by path, with nothing
+# on the search order but the game folder. A hard import on libssl/libcrypto that is
+# not sitting next to it makes that load fail and the emulator never starts at all -
+# no console, no log, nothing - because the half that would have reported it is the
+# half that failed.
+#
+# Two things prevent that:
+#
+#  * the runtime DLLs are copied next to each target, so a normal build ships them
+#  * delay-load, so if they still go missing the imports resolve only when a TLS
+#    symbol is actually reached and the transport degrades to plaintext instead
+#
+# Callers additionally probe tls::openssl_available() before touching any OpenSSL
+# symbol, because a delay-loaded import that is missing raises rather than returns.
+function(eosemulator_harden_openssl target)
+    if(NOT TARGET "${target}" OR NOT OpenSSL_FOUND)
+        return()
+    endif()
+
+    target_link_libraries(${target} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(${target} PRIVATE WITH_OPENSSL=1)
+
+    # IMPORTED_LOCATION for these targets is the import library, not the DLL, so the
+    # type is what says whether there is anything to deploy at all.
+    get_target_property(_ssl_type OpenSSL::SSL TYPE)
+    get_target_property(_crypto_type OpenSSL::Crypto TYPE)
+    if(NOT _ssl_type STREQUAL "SHARED_LIBRARY" AND NOT _crypto_type STREQUAL "SHARED_LIBRARY")
+        message(STATUS "${target}: OpenSSL is static, nothing to deploy")
+        return()
+    endif()
+
+    # The delay-load helper stubs. Without this the linker wants the DLLs at load.
+    if(MSVC)
+        target_link_libraries(${target} PRIVATE delayimp)
+    endif()
+
+    # Fixed names: the import table carries whichever pair this OpenSSL shipped, and
+    # LNK4199 (delay-load ignored, no imports) is a harmless warning for the rest.
+    foreach(_name
+            libssl-3-x64.dll libcrypto-3-x64.dll
+            libssl-1_1-x64.dll libcrypto-1_1-x64.dll
+            libssl-3.dll libcrypto-3.dll
+            libssl-1_1.dll libcrypto-1_1.dll)
+        target_link_options(${target} PRIVATE "/DELAYLOAD:${_name}")
+    endforeach()
+
+    # TARGET_RUNTIME_DLLS resolves the real runtime files of every imported shared
+    # target. COMMAND_EXPAND_LISTS is what makes that a list instead of one argument.
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_RUNTIME_DLLS:${target}>" "$<TARGET_FILE_DIR:${target}>"
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+
+    message(STATUS "${target}: OpenSSL runtime DLLs will be copied next to the target")
+endfunction()
+
 add_subdirectory(src/win)
 add_subdirectory(src/linux)
+
+# After the targets exist. Both DLLs live in the game folder next to version.dll, so
+# both need the same treatment.
+eosemulator_harden_openssl(EOSSDK-Win64-Shipping)
+eosemulator_harden_openssl(version)

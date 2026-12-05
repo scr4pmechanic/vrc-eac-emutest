@@ -24,8 +24,18 @@ namespace {
 	// there is no console to wait on.
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 
-	// Shares config.json with the Windows-side DLL, which writes a nested ports object.
-	// Accept both shapes so either side can create the file first.
+	// This side is the server, so it owns server.json. The Windows half owns client.json
+	// and they no longer share a file: a bind address and a dial address are different
+	// things, and one of them being rewritten by the other half is how they diverged.
+	std::string config_path() {
+		const auto dir = utils::executable_directory();
+		if (dir.empty()) {
+			return "server.json";
+		}
+		return dir + "\\server.json";
+	}
+
+	// Accept both the flat shape and the nested ports object an older config may carry.
 	int read_port(const nlohmann::json& config, const char* flat_key, const char* nested_key, int fallback) {
 		if (config.contains(flat_key) && config[flat_key].is_number()) {
 			return config[flat_key].get<int>();
@@ -75,14 +85,48 @@ namespace {
 		return plog::none;
 	}
 
-	// The working directory is not the game folder under Proton, and the Windows side
-	// reads config.json from the executable directory, so both have to agree.
-	std::string config_path() {
-		const auto dir = utils::executable_directory();
-		if (dir.empty()) {
-			return "config.json";
+	// An install from before the split has one config.json. Seed server.json from it once
+	// so the settings survive, then leave the old file alone as a reference.
+	void migrate_legacy_config(const std::string& directory) {
+		const auto legacy_path = directory + "\\config.json";
+		if (utils::read_file(config_path()).has_value()) {
+			return;
 		}
-		return dir + "\\config.json";
+
+		const auto legacy = utils::read_file(legacy_path);
+		if (!legacy.has_value()) {
+			return;
+		}
+
+		nlohmann::json parsed;
+		try {
+			parsed = nlohmann::json::parse(legacy.value());
+		} catch (const std::exception& error) {
+			PLOGE.printf("config.json is not valid JSON, not migrating: %s", error.what());
+			return;
+		}
+		if (!parsed.is_object()) {
+			return;
+		}
+
+		nlohmann::json server;
+		for (const char* key : { "tcp", "http", "logger", "logging", "ports" }) {
+			if (parsed.contains(key)) {
+				server[key] = parsed[key];
+			}
+		}
+		// The bind address defaulted to loopback while ip is what the client dials, which
+		// is the mismatch this split exists to make visible.
+		if (parsed.contains("ip") && parsed["ip"].is_string()) {
+			server["bind"] = parsed["ip"];
+		}
+		if (parsed.contains("tls") && parsed["tls"].is_boolean()) {
+			server["tls"] = parsed["tls"];
+		}
+
+		if (utils::write_file(config_path(), server.dump(4))) {
+			PLOGI.printf("Migrated config.json to server.json");
+		}
 	}
 
 	// A killed session can leave the old game alive with 7777 still bound, and the new
@@ -161,18 +205,19 @@ namespace {
 		const auto path = config_path();
 
 		nlohmann::json json;
-		json["ip"] = "192.168.XXX.XXX";
+		json["bind"] = "127.0.0.1";
 		json["tcp"] = 7777;
 		json["http"] = 7778;
+		json["tls"] = false;
 		json["logger"] = "debug";
 
 		if (!utils::write_file(path, json.dump(4))) {
-			PLOGE.printf("Could not write config.json to %s", path.c_str());
+			PLOGE.printf("Could not write server.json to %s", path.c_str());
 		} else {
 			PLOGI.printf("Wrote a starter config to %s", path.c_str());
 		}
 
-		PLOGW.printf("Edit that file, then start the game again");
+		PLOGW.printf("Edit bind to the address the client will dial, then start the game again");
 		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 	}
 }
@@ -204,6 +249,11 @@ BOOL WINAPI DllMain(HINSTANCE, const DWORD fdwReason, LPVOID) {
 
 	SetConsoleCtrlHandler(on_console_ctrl, TRUE);
 
+	const auto directory = utils::executable_directory();
+	if (!directory.empty()) {
+		migrate_legacy_config(directory);
+	}
+
 	const auto path = config_path();
 	std::optional<std::string> config = utils::read_file(path);
 	if (!config.has_value()) {
@@ -215,13 +265,13 @@ BOOL WINAPI DllMain(HINSTANCE, const DWORD fdwReason, LPVOID) {
 	try {
 		json = nlohmann::json::parse(config.value());
 	} catch (const std::exception& error) {
-		PLOGE.printf("config.json is not valid JSON: %s", error.what());
+		PLOGE.printf("server.json is not valid JSON: %s", error.what());
 		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 		return TRUE;
 	}
 
 	if (!json.is_object()) {
-		PLOGE.printf("config.json is not a JSON object");
+		PLOGE.printf("server.json is not a JSON object");
 		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 		return TRUE;
 	}

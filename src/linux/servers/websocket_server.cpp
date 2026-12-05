@@ -15,6 +15,7 @@
 #include <common/constants.h>
 #include <common/protocol/packet_codec.h>
 #include <common/protocol/packets/notify_message_to_server_packet.h>
+#include <common/tls/self_signed_cert.h>
 #include <hv/WebSocketServer.h>
 #include <hv/hssl.h>
 #include <plog/Log.h>
@@ -36,11 +37,9 @@ namespace {
 	std::mutex connection_mutex;
 	std::condition_variable connection_cv;
 
-	#if WITH_OPENSSL
-		// The listener keeps a pointer to this for its whole life, so it cannot live on
-		// run_server's stack.
-		hssl_ctx_opt_t ssl_options{};
-	#endif
+	// The listener keeps a pointer to this for its whole life, so it cannot live on
+	// run_server's stack.
+	hssl_ctx_opt_t ssl_options{};
 
 	std::atomic<bool> has_active_connection = false;
 	std::atomic<bool> stopping = false;
@@ -210,11 +209,17 @@ void websocket_server::note_session_boundary() {
 }
 
 void websocket_server::close_current() {
-	// The handshake handler calls this from the tick thread, on a channel that has
-	// already been accepted. Closing marks the channel and lets libhv reap it, so the
-	// close callback still runs and the bookkeeping stays consistent.
-	std::lock_guard lock(channels_mutex);
-	for (const auto& channel : channels) {
+	// Snapshot under the lock and close outside it. close() is called from the tick
+	// thread, and libhv can deliver on_close for it synchronously, which takes
+	// channels_mutex again. Holding it across the close self-deadlocked the tick thread,
+	// which stops every send and ends in an anticheat timeout.
+	std::vector<WebSocketChannelPtr> snapshot;
+	{
+		std::lock_guard lock(channels_mutex);
+		snapshot = channels;
+	}
+
+	for (const auto& channel : snapshot) {
 		channel->close();
 	}
 }
@@ -250,6 +255,10 @@ void websocket_server::shutdown() {
 }
 
 void websocket_server::run_server(int port) {
+	// Generates the certificate the first time either listener comes up. Slow, but this
+	// is its own thread, not the loader lock.
+	bootstrapper::ensure_certificate(bootstrapper::directory);
+
 	hv::WebSocketService service;
 
 	// The EAC stream is bursty and goes quiet between challenges, and the client talks
@@ -263,28 +272,28 @@ void websocket_server::run_server(int port) {
 
 	server = std::make_shared<hv::WebSocketServer>(&service);
 
-	// TLS is attempted unconditionally; the certificate is generated on first run. Only
-	// a failed context falls back to plaintext, and that is loud in the log because it
-	// means the session is readable on the wire.
+	// TLS is attempted whenever a certificate exists; only a failed context falls back to
+	// plaintext, and that is loud in the log because it means the session is readable on
+	// the wire.
 	bool tls = false;
-	#if WITH_OPENSSL
-		if (!bootstrapper::cert_file.empty() && !bootstrapper::key_file.empty()) {
-			ssl_options.endpoint = HSSL_SERVER;
-			ssl_options.crt_file = bootstrapper::cert_file.c_str();
-			ssl_options.key_file = bootstrapper::key_file.c_str();
-			ssl_options.verify_peer = 0;
+#if WITH_OPENSSL
+	if (!bootstrapper::cert_file.empty() && !bootstrapper::key_file.empty()) {
+		ssl_options.endpoint = HSSL_SERVER;
+		ssl_options.crt_file = bootstrapper::cert_file.c_str();
+		ssl_options.key_file = bootstrapper::key_file.c_str();
+		ssl_options.verify_peer = 0;
 
-			if (server->newSslCtx(&ssl_options) == 0) {
-				server->https_port = port;
-				tls = true;
-				PLOGI.printf("Listening with TLS on %s:%d", bootstrapper::bind_address.c_str(), port);
-			} else {
-				PLOGW.printf("TLS context failed, falling back to plaintext");
-			}
+		if (server->newSslCtx(&ssl_options) == 0) {
+			server->https_port = port;
+			tls = true;
+			PLOGI.printf("Listening with TLS on %s:%d", bootstrapper::bind_address.c_str(), port);
+		} else {
+			PLOGW.printf("TLS context failed, falling back to plaintext");
 		}
-	#else
-		PLOGW.printf("Built without OpenSSL, listening in plaintext");
-	#endif
+	}
+#else
+	PLOGW.printf("Built without OpenSSL, listening in plaintext");
+#endif
 
 	// setHost() with no argument binds 0.0.0.0, which put the anticheat channel on the
 	// network even for a loopback install. The address is loopback unless configured

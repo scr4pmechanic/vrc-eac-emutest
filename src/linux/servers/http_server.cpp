@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 #include <common/api/session_factory.h>
+#include <common/tls/self_signed_cert.h>
 #include <hv/HttpServer.h>
 #include <hv/hssl.h>
 #include <json.hpp>
@@ -27,6 +28,10 @@ namespace {
 }
 
 void http_server::init() {
+	// Generates the certificate the first time either listener comes up. Slow, but this
+	// is its own thread, not the loader lock.
+	bootstrapper::ensure_certificate(bootstrapper::directory);
+
 	HttpService router;
 	router.POST("/task", [](HttpRequest* req, HttpResponse* resp) {
 		// Every one of these can throw, and a throw here kills the request handler
@@ -79,9 +84,10 @@ void http_server::init() {
 	hv::HttpServer server(&router);
 
 	// /task carries the VRChat auth token, so this endpoint matters more than the
-	// anticheat socket does. TLS is attempted unconditionally; the certificate is
-	// generated on first run and only a failed generation falls back to plaintext.
+	// anticheat socket does. TLS is attempted whenever a certificate exists; only a
+	// failed context falls back to plaintext.
 	bool tls = false;
+#if WITH_OPENSSL
 	if (!bootstrapper::cert_file.empty() && !bootstrapper::key_file.empty()) {
 		ssl_options.endpoint = HSSL_SERVER;
 		ssl_options.crt_file = bootstrapper::cert_file.c_str();
@@ -97,6 +103,9 @@ void http_server::init() {
 			PLOGW.printf("TLS context failed for HTTP, falling back to plaintext");
 		}
 	}
+#else
+	PLOGW.printf("Built without OpenSSL, the HTTP task endpoint runs in plaintext");
+#endif
 
 	// Without this the listener binds 0.0.0.0 and the token is readable from the network.
 	server.setHost(bootstrapper::bind_address.c_str());

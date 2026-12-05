@@ -27,10 +27,15 @@ void emulator_client::connect(int tcp_port) {
 	if (use_tls()) {
 		// Verified against the certificate the server generated for itself, which is what
 		// makes an impostor on the port fail instead of silently succeeding.
+		//
+		// withTLS() copies the options onto the client and forces the client endpoint.
+		// hssl_ctx_init() on its own only builds a context that nothing references, which
+		// left libhv on its default context - no CA, verification on - so every wss://
+		// connect failed against the self-signed certificate.
 		ssl_options.endpoint = HSSL_CLIENT;
 		ssl_options.ca_file = ca_file.c_str();
 		ssl_options.verify_peer = 1;
-		hssl_ctx_init(&ssl_options);
+		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
 	client.run(address, tcp_port, use_tls());

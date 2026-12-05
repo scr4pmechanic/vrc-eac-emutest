@@ -17,6 +17,14 @@
 #include <string>
 #include <thread>
 
+// hlog and plog both define LOGD/LOGI/LOGW/LOGE/LOGF with different bodies. Only the
+// PLOG* forms are used here, so the redefinition is harmless and the warning is scoped
+// to this inclusion.
+#pragma warning(push)
+#pragma warning(disable : 4005)
+#include <hv/hlog.h>
+#pragma warning(pop)
+
 #include "log_bridge.h"
 
 namespace {
@@ -464,6 +472,57 @@ namespace {
 		static Router instance;
 		return &instance;
 	}
+
+	// libhv's own handler signature: the whole formatted line, newline included.
+	void forward_libhv(const int level, const char* buffer, const int length) {
+		if (buffer == nullptr || length <= 0) {
+			return;
+		}
+
+		std::string line(buffer, static_cast<size_t>(length));
+		while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+			line.pop_back();
+		}
+		if (line.empty()) {
+			return;
+		}
+
+		switch (level) {
+		case LOG_LEVEL_VERBOSE:
+			PLOGV.printf("[hv] %s", line.c_str());
+			break;
+		case LOG_LEVEL_DEBUG:
+			PLOGD.printf("[hv] %s", line.c_str());
+			break;
+		case LOG_LEVEL_WARN:
+			PLOGW.printf("[hv] %s", line.c_str());
+			break;
+		case LOG_LEVEL_ERROR:
+		case LOG_LEVEL_FATAL:
+			PLOGE.printf("[hv] %s", line.c_str());
+			break;
+		default:
+			PLOGI.printf("[hv] %s", line.c_str());
+			break;
+		}
+	}
+
+	int libhv_level_for(const plog::Severity severity) {
+		switch (severity) {
+		case plog::verbose:
+			return LOG_LEVEL_VERBOSE;
+		case plog::debug:
+			return LOG_LEVEL_DEBUG;
+		case plog::info:
+			return LOG_LEVEL_INFO;
+		case plog::warning:
+			return LOG_LEVEL_WARN;
+		case plog::error:
+			return LOG_LEVEL_ERROR;
+		default:
+			return LOG_LEVEL_FATAL;
+		}
+	}
 }
 
 bool utils::has_console() {
@@ -472,6 +531,25 @@ bool utils::has_console() {
 
 std::string utils::executable_directory() {
 	return to_utf8(game_directory());
+}
+
+void utils::bind_libhv_logging() {
+	// Replacing the handler also stops libhv writing its own libhv.YYYYMMDD.log: the file
+	// sink is the handler. That is the point - two files with different clocks and no
+	// shared ordering make a session unreadable. Idempotent, and safe to call again after
+	// anything that reinstates the file logger.
+	static std::atomic<bool> bound = false;
+	if (bound.exchange(true)) {
+		hlog_set_level(LOG_LEVEL_INFO);
+		return;
+	}
+
+	hlog_set_handler(forward_libhv);
+	hlog_set_level(LOG_LEVEL_INFO);
+
+	if (const auto* logger = plog::get(); logger != nullptr) {
+		hlog_set_level(libhv_level_for(logger->getMaxSeverity()));
+	}
 }
 
 void utils::init_logging(const char* app_name, const bool allow_loader, const bool file_with_loader) {
@@ -517,6 +595,9 @@ void utils::init_logging(const char* app_name, const bool allow_loader, const bo
 	auto& logger = plog::init(plog::debug, nullptr);
 	logger.addAppender(router());
 
+	// After the sinks exist, so the first libhv line has somewhere to land.
+	bind_libhv_logging();
+
 	// Only started in a loader mode. Nothing here touches Il2Cpp otherwise, which is what
 	// used to burn a thread on the Linux side for a loader it never had.
 	if (chosen != host_mode::standalone) {
@@ -560,6 +641,7 @@ void utils::set_log_level(const plog::Severity severity) {
 	if (logger != nullptr) {
 		logger->setMaxSeverity(severity);
 	}
+	hlog_set_level(libhv_level_for(severity));
 }
 
 void utils::sleep(const unsigned int ms) {

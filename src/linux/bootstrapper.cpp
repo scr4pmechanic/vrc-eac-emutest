@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <random>
 #include <string>
 #include <vector>
@@ -54,59 +55,55 @@ namespace {
 	// relaunch is still caught by the handshake's instance id.
 	constexpr auto CLIENT_GRACE = std::chrono::seconds(10);
 
+	// Hex characters. 32 of them is 128 bits; the stored secret is checked against this,
+	// so a shorter hand-written value is replaced rather than trusted.
 	constexpr size_t SECRET_LENGTH = 32;
 
 	// A teardown that is waiting out CLIENT_GRACE.
 	bool teardown_pending = false;
 	std::chrono::steady_clock::time_point disconnected_at{};
 
-	// 32 hex characters of OS entropy. Written into the shared config so the client half
-	// picks up the same value without the user copying anything.
+	// One byte of OS entropy per two hex characters, rather than one call per character.
 	std::string generate_secret() {
 		std::random_device device;
 		static constexpr char digits[] = "0123456789abcdef";
 
 		std::string secret;
-		secret.reserve(SECRET_LENGTH);
+		secret.reserve(SECRET_LENGTH * 2);
 		for (size_t i = 0; i < SECRET_LENGTH; ++i) {
-			secret.push_back(digits[device() & 0x0f]);
+			const auto byte = static_cast<unsigned int>(device() & 0xff);
+			secret.push_back(digits[byte >> 4]);
+			secret.push_back(digits[byte & 0x0f]);
 		}
 		return secret;
 	}
 
-	// Everything the transport needs that the user should not have to supply: the shared
-	// secret and the certificate. Both live beside the executable, which is also where
-	// config.json is, so the other half finds them without configuration.
-	void prepare_transport(const std::string& directory) {
-		const auto config_path = directory + "\\config.json";
-		const auto config_text = utils::read_file(config_path);
-
-		nlohmann::json config = nlohmann::json::object();
-		if (config_text.has_value()) {
-			try {
-				config = nlohmann::json::parse(config_text.value());
-			} catch (const std::exception& error) {
-				PLOGE.printf("config.json is not valid JSON: %s", error.what());
-			}
+	std::string trim(const std::string& value) {
+		const auto first = value.find_first_not_of(" \t\r\n");
+		if (first == std::string::npos) {
+			return {};
 		}
+		const auto last = value.find_last_not_of(" \t\r\n");
+		return value.substr(first, last - first + 1);
+	}
 
-		if (config.contains("bind") && config["bind"].is_string()) {
-			bootstrapper::bind_address = config["bind"].get<std::string>();
-		}
+	std::string server_config_path(const std::string& directory) {
+		return directory + "\\server.json";
+	}
 
-		if (config.contains("secret") && config["secret"].is_string() &&
-			config["secret"].get<std::string>().size() >= 16) {
-			bootstrapper::secret = config["secret"].get<std::string>();
-		} else {
-			bootstrapper::secret = generate_secret();
-			config["secret"] = bootstrapper::secret;
-			utils::write_file(config_path, config.dump(4));
-			PLOGI.printf("Generated a shared secret for this install");
-		}
+	// The secret and the effective TLS mode live in their own files. Both halves need
+	// them, and neither half should be writing the other's config.
+	std::string secret_path(const std::string& directory) {
+		return directory + "\\eac-emu.secret";
+	}
 
-		const std::vector<std::string> hosts{bootstrapper::bind_address, "localhost", "127.0.0.1"};
-		if (!tls::ensure_certificate(directory, hosts, bootstrapper::cert_file, bootstrapper::key_file)) {
-			PLOGW.printf("TLS unavailable, the transport will run in plaintext");
+	std::string tls_state_path(const std::string& directory) {
+		return directory + "\\eac-emu.tls";
+	}
+
+	void publish_tls_state(const std::string& directory, const bool active) {
+		if (!utils::write_file(tls_state_path(directory), active ? "1\n" : "0\n")) {
+			PLOGE.printf("Could not write %s", tls_state_path(directory).c_str());
 		}
 	}
 }
@@ -121,6 +118,136 @@ bool bootstrapper::is_running() {
 
 bool bootstrapper::has_stopped() {
 	return stopped.load();
+}
+
+void bootstrapper::prepare_identity(const std::string& directory) {
+	bootstrapper::directory = directory;
+
+	const auto path = server_config_path(directory);
+	const auto text = utils::read_file(path);
+
+	nlohmann::json config = nlohmann::json::object();
+	if (text.has_value()) {
+		try {
+			config = nlohmann::json::parse(text.value());
+		} catch (const std::exception& error) {
+			// dllmain already rejected a malformed file, so this is a read that raced a
+			// write. Leave the file alone rather than overwrite it with a fragment.
+			PLOGE.printf("server.json is not valid JSON: %s", error.what());
+			return;
+		}
+		if (!config.is_object()) {
+			return;
+		}
+	}
+
+	bool dirty = false;
+
+	// bind wins, then ip, then loopback. The client dials ip, so binding loopback while ip
+	// points at a Tailscale or LAN address left the listener unreachable from the only
+	// peer that ever connects to it.
+	std::string bind;
+	if (config.contains("bind") && config["bind"].is_string()) {
+		bind = trim(config["bind"].get<std::string>());
+	}
+	if (bind.empty() && config.contains("ip") && config["ip"].is_string()) {
+		bind = trim(config["ip"].get<std::string>());
+	}
+	if (bind.empty() || bind == "192.168.XXX.XXX") {
+		bind = "127.0.0.1";
+	}
+	bootstrapper::bind_address = bind;
+
+	if (!config.contains("bind")) {
+		config["bind"] = bind;
+		dirty = true;
+	}
+
+	// The secret has its own file, so a client-side config edit cannot drop it.
+	const auto stored = utils::read_file(secret_path(directory));
+	const auto existing_secret = stored.has_value() ? trim(stored.value()) : std::string();
+	if (existing_secret.size() >= SECRET_LENGTH) {
+		bootstrapper::secret = existing_secret;
+	} else {
+		bootstrapper::secret = generate_secret();
+		utils::write_file(secret_path(directory), bootstrapper::secret + "\n");
+		PLOGI.printf("Generated a shared secret for this install");
+	}
+
+	// tls is the operator's switch. It is only defaulted here and never cleared, so
+	// turning it on is not undone by the next launch just because the runtime cannot
+	// serve it right then; the effective mode is published separately.
+	if (!config.contains("tls") || !config["tls"].is_boolean()) {
+		config["tls"] = false;
+		dirty = true;
+	}
+	bootstrapper::tls_requested = config["tls"].get<bool>();
+
+	// Read-only check only: a pair from an earlier launch is adopted as is. Minting one
+	// needs RSA keygen, which is why that part is not here.
+	std::string existing;
+	const bool have_pair = bootstrapper::tls_requested && tls::openssl_available() &&
+		tls::certificate_available(directory, existing) &&
+		utils::read_file(tls::key_path(directory)).has_value();
+
+	if (have_pair) {
+		bootstrapper::cert_file = existing;
+		bootstrapper::key_file = tls::key_path(directory);
+	} else {
+		bootstrapper::cert_file.clear();
+		bootstrapper::key_file.clear();
+	}
+
+	if (!bootstrapper::tls_requested) {
+		publish_tls_state(directory, false);
+	}
+
+	if (dirty) {
+		if (!utils::write_file(path, config.dump(4))) {
+			PLOGE.printf("Could not write %s", path.c_str());
+		}
+	}
+
+	PLOGI.printf("Server identity ready: bind=%s secret=%s",
+		bootstrapper::bind_address.c_str(),
+		bootstrapper::secret.empty() ? "none" : "set");
+}
+
+void bootstrapper::ensure_certificate(const std::string& directory) {
+	static std::mutex mutex;
+	static bool done = false;
+
+	// Both listeners call this, from their own threads. Whoever arrives first does the
+	// work; the other waits and then finds it finished.
+	std::lock_guard lock(mutex);
+	if (done) {
+		return;
+	}
+	done = true;
+
+	if (!bootstrapper::tls_requested) {
+		PLOGI.printf("TLS is off in server.json, the transport will run in plaintext");
+		publish_tls_state(directory, false);
+		return;
+	}
+
+	if (!tls::openssl_available()) {
+		PLOGW.printf("The OpenSSL runtime is not present, the transport will run in plaintext");
+		PLOGW.printf("Copy libssl-3-x64.dll and libcrypto-3-x64.dll next to version.dll to use TLS");
+		publish_tls_state(directory, false);
+		return;
+	}
+
+	const std::vector<std::string> hosts{bootstrapper::bind_address, "localhost", "127.0.0.1"};
+	if (!tls::ensure_certificate(directory, hosts, bootstrapper::cert_file, bootstrapper::key_file)) {
+		PLOGW.printf("TLS is unavailable, the transport will run in plaintext");
+		bootstrapper::cert_file.clear();
+		bootstrapper::key_file.clear();
+		publish_tls_state(directory, false);
+		return;
+	}
+
+	publish_tls_state(directory, true);
 }
 
 void bootstrapper::teardown_eos() {
@@ -150,6 +277,10 @@ void bootstrapper::teardown_eos() {
 int bootstrapper::Dummy_WinMain() {
 	handler_registry::init();
 	api_handler_registry::init();
+
+	// libhv may reinstate its own file logger while starting up; take it back so the
+	// session stays in one file.
+	utils::bind_libhv_logging();
 
 	// HTTP first: launch() blocks in wait_for_connection(), so starting it afterwards
 	// left the login endpoint down until the first websocket client showed up.
@@ -258,16 +389,6 @@ void bootstrapper::main(int tcp_port, int http_port) {
 		return;
 	}
 
-	// A broken hash makes every handshake fail in a way that looks like a wrong secret,
-	// so it is checked before anything else is set up.
-	if (!crypto::self_test()) {
-		PLOGF.printf("SHA-256 self-test failed, handshake authentication cannot be trusted");
-		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
-		return;
-	}
-
-	prepare_transport(directory);
-
 	// LoadLibraryA resolves a relative path against the working directory. Under Proton
 	// and Steam that is frequently not the game folder, so the old bare literal silently
 	// failed to load anything.
@@ -280,6 +401,10 @@ void bootstrapper::main(int tcp_port, int http_port) {
 	PLOGD.printf("EOSSDK-Win64-Shipping.dll loaded");
 
 	hook_winmain();
+
+	// Runs whether or not the hook took, because the client half needs the secret either
+	// way.
+	prepare_identity(directory);
 
 	// Returning used to leave the game running with no emulator and no explanation.
 	if (!hook_installed) {

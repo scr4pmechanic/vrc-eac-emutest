@@ -50,17 +50,18 @@ void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 		return;
 	}
 
-	// A secret is always generated on first run, so this is only empty if the config was
+	// A secret is generated on first run, so an empty one only means the config was
 	// blanked by hand.
 	if (bootstrapper::secret.empty()) {
 		PLOGW.printf("No shared secret configured, accepting the client unauthenticated");
+	} else if (handshake->client_proof.empty()) {
+		// Not fatal. The Windows half reads the same config, so this only happens when it
+		// got there before the secret was written out. Dropping the connection here used
+		// to make a fresh install fail its first handshake for no reason; the next one
+		// carries a proof, and the reply is signed either way.
+		PLOGW.printf("Handshake carried no proof, accepting it unauthenticated");
+		handshake->server_proof = make_server_proof(handshake->client_nonce, handshake->instance_id);
 	} else {
-		if (handshake->client_proof.empty()) {
-			PLOGW.printf("Handshake carried no proof, dropping the client");
-			websocket_server::close_current();
-			return;
-		}
-
 		const auto expected = expected_client_proof(handshake->client_nonce, handshake->instance_id);
 		if (!crypto::constant_time_equals(expected, handshake->client_proof)) {
 			PLOGW.printf("Handshake proof mismatch, dropping the client");

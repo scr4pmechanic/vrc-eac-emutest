@@ -9,8 +9,42 @@
 #include "win/emulator_client.h"
 
 namespace {
-	// The Linux-side DLL and this one share one config.json, so both flat keys and the
-	// nested ports object are accepted no matter which side wrote the file.
+	// This side is the client, so it owns client.json. The bind address and the secret
+	// live with the server half and are read from there.
+	std::string config_path() {
+		const auto dir = utils::executable_directory();
+		if (dir.empty()) {
+			return "client.json";
+		}
+		return dir + "\\client.json";
+	}
+
+	std::string secret_path() {
+		const auto dir = utils::executable_directory();
+		if (dir.empty()) {
+			return "eac-emu.secret";
+		}
+		return dir + "\\eac-emu.secret";
+	}
+
+	std::string tls_state_path() {
+		const auto dir = utils::executable_directory();
+		if (dir.empty()) {
+			return "eac-emu.tls";
+		}
+		return dir + "\\eac-emu.tls";
+	}
+
+	std::string trim(const std::string& value) {
+		const auto first = value.find_first_not_of(" \t\r\n");
+		if (first == std::string::npos) {
+			return {};
+		}
+		const auto last = value.find_last_not_of(" \t\r\n");
+		return value.substr(first, last - first + 1);
+	}
+
+	// Accept both the flat shape and the nested ports object an older config may carry.
 	int read_port(const nlohmann::json& config, const char* flat_key, const char* nested_key, int fallback) {
 		if (config.contains(flat_key) && config[flat_key].is_number()) {
 			return config[flat_key].get<int>();
@@ -60,28 +94,50 @@ namespace {
 		return plog::none;
 	}
 
-	// The game's working directory under Proton and Steam is frequently not the game
-	// folder, so a bare "config.json" resolves somewhere else. Always use the executable,
-	// which is also where the Linux side writes it.
-	std::string config_path() {
-		const auto dir = utils::executable_directory();
-		if (dir.empty()) {
-			return "config.json";
-		}
-		return dir + "\\config.json";
-	}
-
 	// Invalid ports and addresses used to fall through to the constructor and only show
 	// up as a connect that never completes.
 	bool valid_port(int port) {
 		return port > 0 && port <= 65535;
 	}
 
-	// The banner used to be printf only. With a loader host there is no console, so it
-	// has to be a record as well or the user sees nothing at all.
 	void announce(const std::string& path) {
-		PLOGI.printf("config.json was missing, wrote a starter file to %s", path.c_str());
+		PLOGI.printf("client.json was missing, wrote a starter file to %s", path.c_str());
 		PLOGW.printf("Edit that file and start the game again");
+	}
+
+	// An install from before the split has one config.json. Seed client.json from it once
+	// so the address and ports survive.
+	void migrate_legacy_config(const std::string& directory) {
+		if (utils::read_file(config_path()).has_value()) {
+			return;
+		}
+
+		const auto legacy = utils::read_file(directory + "\\config.json");
+		if (!legacy.has_value()) {
+			return;
+		}
+
+		nlohmann::json parsed;
+		try {
+			parsed = nlohmann::json::parse(legacy.value());
+		} catch (const std::exception& error) {
+			PLOGE.printf("config.json is not valid JSON, not migrating: %s", error.what());
+			return;
+		}
+		if (!parsed.is_object()) {
+			return;
+		}
+
+		nlohmann::json client;
+		for (const char* key : { "ip", "tcp", "http", "logger", "logging", "ports" }) {
+			if (parsed.contains(key)) {
+				client[key] = parsed[key];
+			}
+		}
+
+		if (utils::write_file(config_path(), client.dump(4))) {
+			PLOGI.printf("Migrated config.json to client.json");
+		}
 	}
 }
 
@@ -95,15 +151,22 @@ EmulatorStauts emulator_initializer::init() {
 		return EmulatorStauts::OK;
 	}
 
+	// libhv may reinstate its own file logger while starting up; take it back so the
+	// session stays in the one log.
+	utils::bind_libhv_logging();
+
+	const auto directory = utils::executable_directory();
+	if (!directory.empty()) {
+		migrate_legacy_config(directory);
+	}
+
 	const auto path = config_path();
 	std::optional<std::string> config = utils::read_file(path);
 	if (!config.has_value()) {
 		nlohmann::json json;
-		json["ip"] = "192.168.XXX.XXX";
+		json["ip"] = "127.0.0.1";
 		json["tcp"] = 7777;
 		json["http"] = 7778;
-		json["bind"] = "127.0.0.1";
-		json["secret"] = "";
 		json["logger"] = "debug";
 		utils::write_file(path, json.dump(4));
 
@@ -117,12 +180,12 @@ EmulatorStauts emulator_initializer::init() {
 	try {
 		json = nlohmann::json::parse(config.value());
 	} catch (const std::exception& error) {
-		PLOGE.printf("config.json is not valid JSON: %s", error.what());
+		PLOGE.printf("client.json is not valid JSON: %s", error.what());
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
 	if (!json.is_object()) {
-		PLOGE.printf("config.json does not contain an object");
+		PLOGE.printf("client.json does not contain an object");
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
@@ -131,29 +194,35 @@ EmulatorStauts emulator_initializer::init() {
 	const auto http_port = read_port(json, "http", "http", 7778);
 	const auto tcp_port = read_port(json, "tcp", "tcp", 7777);
 	const auto address = json.contains("ip") && json["ip"].is_string()
-		? json["ip"].get<std::string>()
+		? trim(json["ip"].get<std::string>())
 		: std::string("127.0.0.1");
 
 	if (!valid_port(http_port) || !valid_port(tcp_port)) {
-		PLOGE.printf("config.json has an out of range port: http=%d tcp=%d", http_port, tcp_port);
+		PLOGE.printf("client.json has an out of range port: http=%d tcp=%d", http_port, tcp_port);
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
 	if (address.empty() || address == "192.168.XXX.XXX") {
-		PLOGW.printf("config.json still holds the placeholder address, connect will fail");
+		PLOGW.printf("client.json still holds the placeholder address, connect will fail");
 	}
 
-	// The server half generates the secret and the certificate on its first run; this
-	// half only reads them.
-	const auto secret = json.contains("secret") && json["secret"].is_string()
-		? json["secret"].get<std::string>()
-		: std::string();
+	// The server half generates the secret and publishes the TLS state; this half only
+	// reads them.
+	const auto stored_secret = utils::read_file(secret_path());
+	const auto secret = stored_secret.has_value() ? trim(stored_secret.value()) : std::string();
+	if (secret.empty()) {
+		PLOGW.printf("No shared secret yet, the first handshake will be unauthenticated");
+	}
+
+	const auto stored_tls = utils::read_file(tls_state_path());
+	const bool tls_active = stored_tls.has_value() && trim(stored_tls.value()) == "1";
 
 	std::string ca_file;
-	if (tls::certificate_available(utils::executable_directory(), ca_file)) {
+	if (tls_active && tls::openssl_available() &&
+		tls::certificate_available(directory, ca_file)) {
 		PLOGD.printf("Using the generated certificate at %s", ca_file.c_str());
 	} else {
-		PLOGW.printf("No generated certificate yet, the transport will run in plaintext");
+		PLOGW.printf("TLS is not active for this install, the transport will run in plaintext");
 		ca_file.clear();
 	}
 

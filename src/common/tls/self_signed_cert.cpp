@@ -6,6 +6,14 @@
 
 #include <plog/Log.h>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
+
 #include "common/crypto/sha256.h"
 #include "common/utils.h"
 
@@ -24,6 +32,13 @@ namespace {
 	constexpr const char* KEY_NAME = "eac-emu-key.pem";
 	constexpr const char* SIG_NAME = "eac-emu-cert.sig";
 	constexpr long VALIDITY_SECONDS = 60L * 60 * 24 * 3650;
+
+	// Each row is a library pair to try, newest first. A plain array rather than a
+	// braced list of initializer_lists: a range-for over the latter does not deduce.
+	constexpr const char* LIBRARY_PAIRS[][2] = {
+		{ "libssl-3-x64.dll", "libcrypto-3-x64.dll" },
+		{ "libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll" },
+	};
 
 	// Fingerprint of the name set, so a changed bind address invalidates the old cert
 	// instead of producing a hostname mismatch nobody can explain.
@@ -105,14 +120,48 @@ namespace {
 	}
 }
 
+bool tls::openssl_available() {
+	// Asked on every launch by several callers, and LoadLibrary is not free, so the
+	// answer is latched. Both halves of the library are needed before any symbol here is
+	// safe to reach.
+	static const bool available = [] {
+		// The module directory first: the bare name only finds them if the app directory
+		// happens to be on the search path, and that is exactly the assumption that made
+		// this silently report "not present" while the DLLs sat in the build folder.
+		const auto directory = utils::executable_directory();
+
+		for (const auto& pair : LIBRARY_PAIRS) {
+			const bool ssl = !directory.empty()
+				? LoadLibraryA((directory + "\\" + pair[0]).c_str()) != nullptr
+				: LoadLibraryA(pair[0]) != nullptr;
+			if (!ssl) {
+				continue;
+			}
+
+			const bool crypto = !directory.empty()
+				? LoadLibraryA((directory + "\\" + pair[1]).c_str()) != nullptr
+				: LoadLibraryA(pair[1]) != nullptr;
+			if (crypto) {
+				return true;
+			}
+		}
+		return false;
+	}();
+	return available;
+}
+
 std::string tls::certificate_path(const std::string& directory) {
 	return directory + "\\" + CERT_NAME;
+}
+
+std::string tls::key_path(const std::string& directory) {
+	return directory + "\\" + KEY_NAME;
 }
 
 bool tls::ensure_certificate(const std::string& directory, const std::vector<std::string>& hosts,
 	std::string& cert_path, std::string& key_path) {
 	cert_path = certificate_path(directory);
-	key_path = directory + "\\" + KEY_NAME;
+	key_path = tls::key_path(directory);
 	const std::string signature_path = directory + "\\" + SIG_NAME;
 
 	const auto signature = host_signature(hosts);
@@ -214,8 +263,16 @@ bool tls::certificate_available(const std::string& directory, std::string& cert_
 
 #else
 
+bool tls::openssl_available() {
+	return false;
+}
+
 std::string tls::certificate_path(const std::string& directory) {
 	return directory + "\\eac-emu-cert.pem";
+}
+
+std::string tls::key_path(const std::string& directory) {
+	return directory + "\\eac-emu-key.pem";
 }
 
 bool tls::ensure_certificate(const std::string&, const std::vector<std::string>&,

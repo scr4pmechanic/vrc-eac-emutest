@@ -128,7 +128,8 @@ void websocket_client::run(std::string const& server_address, int port, const bo
 		}
 
 		if (current <= 0) {
-			PLOGD.printf("Close for a socket that never opened");
+			// One per retry while the server is down, so verbose.
+			PLOGV.printf("Close for a socket that never opened");
 			return;
 		}
 
