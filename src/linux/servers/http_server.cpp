@@ -107,6 +107,11 @@ void http_server::init() {
 	PLOGW.printf("Built without OpenSSL, the HTTP task endpoint runs in plaintext");
 #endif
 
+	// Published after the context decision and before the port is reachable. The
+	// websocket listener publishes the same value, and the client waits for whichever
+	// listener answers first.
+	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
+
 	// Without this the listener binds 0.0.0.0 and the token is readable from the network.
 	server.setHost(bootstrapper::bind_address.c_str());
 	if (!tls) {

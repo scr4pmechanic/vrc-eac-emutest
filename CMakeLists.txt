@@ -67,6 +67,76 @@ file(GLOB_RECURSE includes_deps CONFIGURE_DEPENDS
 
 find_package(OpenSSL QUIET)
 
+# Everything under src/common is shared by both targets. As a plain source list it was
+# compiled twice, per target, from a list repeated in each CMakeLists - which is how the
+# two halves drifted into different proof encodings. One object library, compiled once.
+add_library(eosemulator_common OBJECT
+        src/common/utils.cpp
+        src/common/utils.h
+        src/common/log_bridge.cpp
+        src/common/log_bridge.h
+        src/common/crypto/sha256.cpp
+        src/common/crypto/sha256.h
+        src/common/tls/self_signed_cert.cpp
+        src/common/tls/self_signed_cert.h
+
+        src/common/protocol/packet_codec.cpp
+        src/common/protocol/packet_codec.h
+        src/common/protocol/packet_factory.cpp
+        src/common/protocol/packet_factory.h
+        src/common/protocol/packets/begin_session_packet.cpp
+        src/common/protocol/packets/begin_session_packet.h
+        src/common/protocol/packets/create_platform_packet.cpp
+        src/common/protocol/packets/create_platform_packet.h
+        src/common/protocol/packets/end_session_packet.cpp
+        src/common/protocol/packets/end_session_packet.h
+        src/common/protocol/packets/handshake_packet.cpp
+        src/common/protocol/packets/handshake_packet.h
+        src/common/protocol/packets/initialize_eos_packet.cpp
+        src/common/protocol/packets/initialize_eos_packet.h
+        src/common/protocol/packets/notify_message_to_server_packet.cpp
+        src/common/protocol/packets/notify_message_to_server_packet.h
+        src/common/protocol/packets/receive_message_packet.cpp
+        src/common/protocol/packets/receive_message_packet.h
+
+        src/common/api/requests/id2string_request.cpp
+        src/common/api/requests/id2string_request.h
+        src/common/api/requests/login_request.cpp
+        src/common/api/requests/login_request.h
+        src/common/api/requests/login_status_request.cpp
+        src/common/api/requests/login_status_request.h
+        src/common/api/response/id2string_response.cpp
+        src/common/api/response/id2string_response.h
+        src/common/api/response/login_response.cpp
+        src/common/api/response/login_response.h
+        src/common/api/response/login_status_response.cpp
+        src/common/api/response/login_status_response.h
+)
+set_target_properties(eosemulator_common PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# An object library is a target of its own, so nothing the DLLs get from their own
+# target_link_libraries reaches it. hv_static carries libhv's include roots, and the
+# common sources include hv/hlog.h, so it has to be linked here too or the compile of
+# utils.cpp fails on a missing header. The explicit include roots repeat the directory
+# scope above so this target cannot be broken by a later reordering.
+target_include_directories(eosemulator_common PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/includes"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${plog_SOURCE_DIR}/include"
+)
+target_link_libraries(eosemulator_common PRIVATE hv_static)
+
+# self_signed_cert.cpp compiles its OpenSSL half only when this is defined, and it needs
+# the headers to do so. The final targets repeat the define through the hardening
+# function; this is the compile side of it for the shared objects.
+#
+# The condition matches dependencies/libhv's own switch, so the object files never
+# enable TLS against a libhv that was built without it.
+if(OpenSSL_FOUND)
+    target_compile_definitions(eosemulator_common PRIVATE WITH_OPENSSL=1)
+    target_link_libraries(eosemulator_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
+
 # OpenSSL must not be a load-time dependency.
 #
 # version.dll is loaded by the game before anything else runs, by path, with nothing
@@ -100,20 +170,26 @@ function(eosemulator_harden_openssl target)
         return()
     endif()
 
-    # The delay-load helper stubs. Without this the linker wants the DLLs at load.
     if(MSVC)
+        # The delay-load helper stubs. Without this the linker wants the DLLs at load,
+        # and /DELAYLOAD is an MSVC (and lld-link) option only.
         target_link_libraries(${target} PRIVATE delayimp)
-    endif()
 
-    # Fixed names: the import table carries whichever pair this OpenSSL shipped, and
-    # LNK4199 (delay-load ignored, no imports) is a harmless warning for the rest.
-    foreach(_name
-            libssl-3-x64.dll libcrypto-3-x64.dll
-            libssl-1_1-x64.dll libcrypto-1_1-x64.dll
-            libssl-3.dll libcrypto-3.dll
-            libssl-1_1.dll libcrypto-1_1.dll)
-        target_link_options(${target} PRIVATE "/DELAYLOAD:${_name}")
-    endforeach()
+        # Fixed names: the import table carries whichever pair this OpenSSL shipped, and
+        # LNK4199 (delay-load ignored, no imports) is a harmless warning for the rest.
+        foreach(_name
+                libssl-3-x64.dll libcrypto-3-x64.dll
+                libssl-1_1-x64.dll libcrypto-1_1-x64.dll
+                libssl-3.dll libcrypto-3.dll
+                libssl-1_1.dll libcrypto-1_1.dll)
+            target_link_options(${target} PRIVATE "/DELAYLOAD:${_name}")
+        endforeach()
+    elseif(MINGW)
+        # mingw-w64 has no /DELAYLOAD. The copied runtime DLLs are the mitigation, and
+        # openssl_available() keeps a missing pair a plaintext fallback rather than a
+        # load failure, so nothing here needs a link option.
+        message(STATUS "${target}: mingw build, OpenSSL is a hard import")
+    endif()
 
     # TARGET_RUNTIME_DLLS resolves the real runtime files of every imported shared
     # target. COMMAND_EXPAND_LISTS is what makes that a list instead of one argument.

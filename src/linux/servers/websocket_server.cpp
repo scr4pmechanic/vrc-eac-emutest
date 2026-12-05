@@ -295,6 +295,10 @@ void websocket_server::run_server(int port) {
 	PLOGW.printf("Built without OpenSSL, listening in plaintext");
 #endif
 
+	// Published after the context decision and before the port is reachable, so the
+	// client never reads a mode this listener is not actually serving.
+	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
+
 	// setHost() with no argument binds 0.0.0.0, which put the anticheat channel on the
 	// network even for a loopback install. The address is loopback unless configured
 	// otherwise.

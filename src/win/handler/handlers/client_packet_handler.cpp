@@ -49,12 +49,8 @@ namespace {
 		return value == 0 ? 1 : value;
 	}
 
-	std::string proof_message(const uint64_t nonce, const uint64_t instance_id) {
-		std::string message;
-		message.append(reinterpret_cast<const char*>(&nonce), sizeof(nonce));
-		message.append(reinterpret_cast<const char*>(&instance_id), sizeof(instance_id));
-		return message;
-	}
+	// The proof message and its encoding live in common/crypto, so the two halves cannot
+	// drift into different byte orders.
 }
 
 client_packet_handler::client_packet_handler(std::weak_ptr<packet_sender> sender) : sender(std::move(sender)) {
@@ -78,10 +74,8 @@ void client_packet_handler::on_connected() {
 	// build without OpenSSL falls back to plaintext.
 	if (const auto* instance = emulator_client::get_instance();
 		instance != nullptr && !instance->secret().empty()) {
-		const auto message = proof_message(packet->client_nonce, packet->instance_id);
-		const auto& secret = instance->secret();
-		packet->client_proof = crypto::to_hex(
-			crypto::hmac_sha256(secret.data(), secret.size(), message.data(), message.size()));
+		packet->client_proof = crypto::proof_hex(instance->secret(),
+			crypto::proof_message(packet->client_nonce, packet->instance_id));
 	}
 
 	send_packet(packet);
@@ -176,12 +170,8 @@ void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {
 
 	if (const auto* instance = emulator_client::get_instance();
 		instance != nullptr && !instance->secret().empty()) {
-		auto message = proof_message(handshake->client_nonce, handshake->instance_id);
-		message.append("server");
-
-		const auto& secret = instance->secret();
-		const auto expected = crypto::to_hex(
-			crypto::hmac_sha256(secret.data(), secret.size(), message.data(), message.size()));
+		const auto expected = crypto::proof_hex(instance->secret(),
+			crypto::server_proof_message(handshake->client_nonce, handshake->instance_id));
 
 		if (!crypto::constant_time_equals(expected, handshake->server_proof)) {
 			PLOGE.printf("Server proof mismatch, the peer is not the expected server");

@@ -37,8 +37,15 @@ public:
 		return shared_secret;
 	}
 
-	bool use_tls() const {
+	// Whether a certificate was available to try. Fixed at construction.
+	bool tls_available() const {
 		return !ca_file.empty();
+	}
+
+	// Whether the transport is on TLS right now. Follows the client, because a failed
+	// handshake falls back to plaintext and the HTTP endpoint has to follow it there.
+	bool use_tls() const {
+		return client.is_tls();
 	}
 
 	template <typename RES>

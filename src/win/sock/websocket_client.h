@@ -7,6 +7,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "../handler/packet_handler.h"
@@ -32,18 +33,35 @@ class websocket_client {
 	std::deque<std::shared_ptr<packet>> pending_handlers;
 	std::mutex queue_mutex;
 	std::condition_variable queue_cv;
-	bool worker_stopping = false;
+	std::atomic<bool> worker_stopping = false;
+	bool worker_started = false;
+
+	// The address pair, so a failed TLS attempt can be retried in plaintext.
+	std::string tls_address;
+	std::string plain_address;
+	std::atomic<bool> tls = false;
+	std::atomic<bool> stopped = false;
 
 	void handle_receive(std::string const& msg);
 
 	void worker_loop();
 
+	void open_address(const std::string& url);
+
+	void watch_tls_handshake();
+
 public:
 	void run(std::string const& server_address, int port, bool use_tls);
+
+	void stop();
 
 	void set_packet_handler(std::shared_ptr<packet_handler> handler);
 
 	hv::WebSocketClient& getWebsocketClient();
+
+	bool is_tls() const {
+		return tls.load();
+	}
 
 	bool is_connected() const {
 		return live_connections.load() > 0;

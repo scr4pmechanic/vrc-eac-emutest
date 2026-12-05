@@ -24,7 +24,7 @@ void emulator_client::connect(int tcp_port) {
 	std::shared_ptr<packet_handler> handler = std::make_shared<client_packet_handler>(sender);
 	client.set_packet_handler(handler);
 
-	if (use_tls()) {
+	if (tls_available()) {
 		// Verified against the certificate the server generated for itself, which is what
 		// makes an impostor on the port fail instead of silently succeeding.
 		//
@@ -38,7 +38,7 @@ void emulator_client::connect(int tcp_port) {
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
-	client.run(address, tcp_port, use_tls());
+	client.run(address, tcp_port, tls_available());
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {
@@ -58,6 +58,8 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 	nlohmann::json serialized;
 	request->serialize(serialized);
 
+	// use_tls() follows the transport, so a plaintext fallback also moves the task
+	// endpoint with it.
 	const std::string url = std::format("{}://{}:{}/task", use_tls() ? "https" : "http", address, http_port);
 	auto res = requests::post(url.c_str(), serialized.dump());
 	if (res == nullptr) {

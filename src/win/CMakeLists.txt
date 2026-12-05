@@ -32,55 +32,13 @@ add_library(EOSSDK-Win64-Shipping SHARED
         sock/websocket_client.cpp
         sock/websocket_client.h
 
-        ../common/utils.cpp
-        ../common/utils.h
-        ../common/log_bridge.cpp
-        ../common/log_bridge.h
-        ../common/crypto/sha256.cpp
-        ../common/crypto/sha256.h
-        ../common/tls/self_signed_cert.cpp
-        ../common/tls/self_signed_cert.h
-
-        ../common/protocol/packet_codec.cpp
-        ../common/protocol/packet_codec.h
-        ../common/protocol/packet_factory.cpp
-        ../common/protocol/packet_factory.h
-        ../common/protocol/packets/begin_session_packet.cpp
-        ../common/protocol/packets/begin_session_packet.h
-        ../common/protocol/packets/create_platform_packet.cpp
-        ../common/protocol/packets/create_platform_packet.h
-        ../common/protocol/packets/end_session_packet.cpp
-        ../common/protocol/packets/end_session_packet.h
-        ../common/protocol/packets/handshake_packet.cpp
-        ../common/protocol/packets/handshake_packet.h
-        ../common/protocol/packets/initialize_eos_packet.cpp
-        ../common/protocol/packets/initialize_eos_packet.h
-        ../common/protocol/packets/notify_message_to_server_packet.cpp
-        ../common/protocol/packets/notify_message_to_server_packet.h
-        ../common/protocol/packets/receive_message_packet.cpp
-        ../common/protocol/packets/receive_message_packet.h
-
-        ../common/api/requests/id2string_request.cpp
-        ../common/api/requests/id2string_request.h
-        ../common/api/requests/login_request.cpp
-        ../common/api/requests/login_request.h
-        ../common/api/requests/login_status_request.cpp
-        ../common/api/requests/login_status_request.h
-        ../common/api/response/id2string_response.cpp
-        ../common/api/response/id2string_response.h
-        ../common/api/response/login_response.cpp
-        ../common/api/response/login_response.h
-        ../common/api/response/login_status_response.cpp
-        ../common/api/response/login_status_response.h
+        # Compiled once for both targets; see the root CMakeLists.
+        $<TARGET_OBJECTS:eosemulator_common>
 )
 
 # Every call below uses the keyword form; mixing plain and keyword on one target is a
 # configure error.
 target_link_libraries(EOSSDK-Win64-Shipping PRIVATE hv_static crashlog)
 
-if(OpenSSL_FOUND)
-    # self_signed_cert.cpp compiles its OpenSSL half only when this is defined. libhv
-    # exports the define to its own targets, not to consumers, so it is repeated here.
-    target_compile_definitions(EOSSDK-Win64-Shipping PRIVATE WITH_OPENSSL=1)
-    target_link_libraries(EOSSDK-Win64-Shipping PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-endif()
+# The shared objects carry their own OpenSSL define; this is the link side, applied by
+# the hardening function in the root CMakeLists.

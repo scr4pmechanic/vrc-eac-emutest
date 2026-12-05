@@ -56,14 +56,14 @@ namespace {
 		} else if (config.contains("logger")) {
 			value = &config["logger"];
 		} else {
-			return plog::debug;
+			return plog::info;
 		}
 
 		if (value->is_boolean()) {
 			return value->get<bool>() ? plog::debug : plog::none;
 		}
 		if (!value->is_string()) {
-			return plog::debug;
+			return plog::info;
 		}
 
 		const auto level = value->get<std::string>();
@@ -115,10 +115,13 @@ namespace {
 				server[key] = parsed[key];
 			}
 		}
-		// The bind address defaulted to loopback while ip is what the client dials, which
-		// is the mismatch this split exists to make visible.
+		// A legacy `ip` was the dial address, so it becomes the bind and the first SAN
+		// name. Binding loopback while ip pointed elsewhere is what made a working client
+		// config unreachable.
 		if (parsed.contains("ip") && parsed["ip"].is_string()) {
-			server["bind"] = parsed["ip"];
+			const auto ip = parsed["ip"].get<std::string>();
+			server["bind"] = ip;
+			server["names"] = nlohmann::json::array({ ip });
 		}
 		if (parsed.contains("tls") && parsed["tls"].is_boolean()) {
 			server["tls"] = parsed["tls"];
@@ -182,6 +185,7 @@ namespace {
 
 		if (!bootstrapper::has_stopped()) {
 			PLOGE.printf("Main loop did not stop, terminating");
+			utils::flush_logging();
 			TerminateProcess(GetCurrentProcess(), 0);
 		}
 		return 0;
@@ -200,25 +204,37 @@ namespace {
 		return TRUE;
 	}
 
-	// Writes a starter config and parks the process until the user has edited it.
+	// Writes a starter config. Nothing waits afterwards: the values are complete and
+	// valid, and the caller reads the file back and carries on, so a first run hooks in
+	// the same launch instead of leaving the game up with no emulator behind it.
 	void create_default_config() {
 		const auto path = config_path();
 
 		nlohmann::json json;
-		json["bind"] = "127.0.0.1";
+		json["bind"] = "0.0.0.0";
+		json["names"] = nlohmann::json::array();
 		json["tcp"] = 7777;
 		json["http"] = 7778;
 		json["tls"] = false;
-		json["logger"] = "debug";
+		json["strict_hook"] = true;
+		json["terminate_stale"] = true;
+		json["logger"] = "info";
 
 		if (!utils::write_file(path, json.dump(4))) {
 			PLOGE.printf("Could not write server.json to %s", path.c_str());
-		} else {
-			PLOGI.printf("Wrote a starter config to %s", path.c_str());
+			return;
 		}
 
-		PLOGW.printf("Edit bind to the address the client will dial, then start the game again");
-		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
+		PLOGI.printf("Wrote a starter config to %s, using it for this launch", path.c_str());
+		PLOGW.printf("bind=0.0.0.0 serves every interface; set 127.0.0.1 to restrict it to this host");
+		PLOGW.printf("if tls is on, list the address the client dials in names, or its certificate will not match");
+	}
+
+	bool read_switch(const nlohmann::json& config, const char* key, const bool fallback) {
+		if (config.contains(key) && config[key].is_boolean()) {
+			return config[key].get<bool>();
+		}
+		return fallback;
 	}
 }
 
@@ -258,7 +274,15 @@ BOOL WINAPI DllMain(HINSTANCE, const DWORD fdwReason, LPVOID) {
 	std::optional<std::string> config = utils::read_file(path);
 	if (!config.has_value()) {
 		create_default_config();
-		return TRUE;
+
+		// Read it straight back rather than returning to the game. A restart here only
+		// cost a relaunch and a running game with no emulator in the meantime.
+		config = utils::read_file(path);
+		if (!config.has_value()) {
+			PLOGE.printf("server.json could not be created, the emulator cannot start");
+			utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
+			return TRUE;
+		}
 	}
 
 	nlohmann::json json;
@@ -278,7 +302,12 @@ BOOL WINAPI DllMain(HINSTANCE, const DWORD fdwReason, LPVOID) {
 
 	utils::set_log_level(parse_severity(json));
 
-	terminate_stale_instances();
+	// After the config has been read, so the switch applies to this launch rather than to
+	// a guess made before it.
+	if (read_switch(json, "terminate_stale", true)) {
+		terminate_stale_instances();
+	}
+
 	bootstrapper::main(read_port(json, "tcp", "tcp", 7777), read_port(json, "http", "http", 7778));
 
 	return TRUE;

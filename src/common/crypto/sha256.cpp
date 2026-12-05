@@ -168,6 +168,46 @@ bool crypto::constant_time_equals(const std::string& left, const std::string& ri
 	return difference == 0;
 }
 
+bool crypto::is_hex(const std::string& value, const size_t length) {
+	if (value.size() != length) {
+		return false;
+	}
+
+	for (const char character : value) {
+		const bool digit = character >= '0' && character <= '9';
+		const bool lower = character >= 'a' && character <= 'f';
+		const bool upper = character >= 'A' && character <= 'F';
+		if (!digit && !lower && !upper) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void crypto::append_u64_be(std::string& out, const uint64_t value) {
+	for (int shift = 56; shift >= 0; shift -= 8) {
+		out.push_back(static_cast<char>((value >> shift) & 0xff));
+	}
+}
+
+std::string crypto::proof_message(const uint64_t nonce, const uint64_t instance_id) {
+	std::string message;
+	message.reserve(sizeof(nonce) + sizeof(instance_id));
+	append_u64_be(message, nonce);
+	append_u64_be(message, instance_id);
+	return message;
+}
+
+std::string crypto::server_proof_message(const uint64_t nonce, const uint64_t instance_id) {
+	auto message = proof_message(nonce, instance_id);
+	message.append("server");
+	return message;
+}
+
+std::string crypto::proof_hex(const std::string& secret, const std::string& message) {
+	return to_hex(hmac_sha256(secret.data(), secret.size(), message.data(), message.size()));
+}
+
 bool crypto::self_test() {
 	// FIPS 180-4 "abc", and RFC 4231 case 2.
 	const auto abc = sha256("abc", 3);

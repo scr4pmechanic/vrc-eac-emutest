@@ -6,6 +6,7 @@
 
 #include "websocket_client.h"
 
+#include <chrono>
 #include <exception>
 #include <format>
 #include <string>
@@ -29,6 +30,11 @@ namespace {
 	// Past this the incoming packet is dropped with a warning rather than growing the
 	// queue for the rest of the run.
 	constexpr size_t MAX_PENDING_HANDLERS = 8192;
+
+	// A TLS listener answers well inside this on loopback; the same value is used for the
+	// probe step so a dead TLS path is not sat on for a whole reconnect cycle.
+	constexpr auto TLS_PROBE_TIMEOUT = std::chrono::seconds(3);
+	constexpr auto TLS_PROBE_STEP = std::chrono::milliseconds(50);
 }
 
 void websocket_client::handle_receive(std::string const& msg) {
@@ -68,11 +74,11 @@ void websocket_client::worker_loop() {
 		{
 			std::unique_lock lock(queue_mutex);
 			queue_cv.wait(lock, [this]() {
-				return worker_stopping || !pending_handlers.empty();
+				return worker_stopping.load() || !pending_handlers.empty();
 			});
 
 			if (pending_handlers.empty()) {
-				if (worker_stopping) {
+				if (worker_stopping.load()) {
 					return;
 				}
 				continue;
@@ -99,19 +105,55 @@ void websocket_client::worker_loop() {
 	}
 }
 
-void websocket_client::run(std::string const& server_address, int port, const bool use_tls) {
-	const std::string ws_address = std::format("{}://{}:{}/", use_tls ? "wss" : "ws", server_address, port);
-	PLOGI.printf("Connecting to the server: %s", ws_address.c_str());
+void websocket_client::open_address(const std::string& url) {
+	PLOGI.printf("Connecting to the server: %s", url.c_str());
+	client.open(url.c_str());
+}
 
-	std::thread([this] { worker_loop(); }).detach();
+// The server publishes the mode it actually serves before it binds, so a mismatch here
+// means the two halves started out of step rather than the listener lying. Retrying the
+// other way costs one connect instead of a session that never comes up.
+void websocket_client::watch_tls_handshake() {
+	std::thread([this] {
+		const auto deadline = std::chrono::steady_clock::now() + TLS_PROBE_TIMEOUT;
+		while (std::chrono::steady_clock::now() < deadline) {
+			if (live_connections.load() > 0 || stopped.load()) {
+				return;
+			}
+			std::this_thread::sleep_for(TLS_PROBE_STEP);
+		}
+
+		if (live_connections.load() > 0 || stopped.load()) {
+			return;
+		}
+
+		PLOGW.printf("No TLS connection after %lld ms, retrying in plaintext",
+			static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
+
+		client.stop();
+		tls = false;
+		open_address(plain_address);
+	}).detach();
+}
+
+void websocket_client::run(std::string const& server_address, int port, const bool use_tls) {
+	tls_address = std::format("wss://{}:{}/", server_address, port);
+	plain_address = std::format("ws://{}:{}/", server_address, port);
+	tls = use_tls;
+
+	// Started once. A fallback re-opens the socket, it does not start a second drainer.
+	if (!worker_started) {
+		worker_started = true;
+		std::thread([this] { worker_loop(); }).detach();
+	}
 
 	// live_connections is raised before on_connected() so nothing queues into a dead
 	// channel, and dropped only when the last socket is gone so the sender holds instead
 	// of discarding. EOS_Initialize opens this socket and returns immediately; the game
 	// calls EOS_Platform_Create microseconds later.
 	//
-	// The lambdas capture `this`, not `&`: ws_address is local to this call and the
-	// callbacks outlive it.
+	// The lambdas capture `this`, not `&`: the addresses are members and the callbacks
+	// outlive the call.
 	client.onopen = [this]() {
 		live_connections.fetch_add(1);
 		PLOGD.printf("Connection established");
@@ -163,7 +205,18 @@ void websocket_client::run(std::string const& server_address, int port, const bo
 	// both auto-pong, so this is only a deadline on the peer's reply.
 	client.setPingInterval(PING_INTERVAL_SECONDS);
 
-	client.open(ws_address.c_str());
+	open_address(tls.load() ? tls_address : plain_address);
+
+	if (tls.load()) {
+		watch_tls_handshake();
+	}
+}
+
+void websocket_client::stop() {
+	stopped = true;
+	worker_stopping = true;
+	queue_cv.notify_all();
+	client.stop();
 }
 
 void websocket_client::set_packet_handler(std::shared_ptr<packet_handler> handler) {

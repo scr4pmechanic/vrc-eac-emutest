@@ -19,34 +19,19 @@ namespace {
 	// blinked and both are still good.
 	uint64_t known_instance_id = 0;
 
-	std::string client_proof_message(const uint64_t nonce, const uint64_t instance_id) {
-		std::string message;
-		message.append(reinterpret_cast<const char*>(&nonce), sizeof(nonce));
-		message.append(reinterpret_cast<const char*>(&instance_id), sizeof(instance_id));
-		return message;
-	}
-
 	std::string expected_client_proof(const uint64_t nonce, const uint64_t instance_id) {
-		const auto message = client_proof_message(nonce, instance_id);
-		const auto& secret = bootstrapper::secret;
-		return crypto::to_hex(crypto::hmac_sha256(secret.data(), secret.size(),
-			message.data(), message.size()));
+		return crypto::proof_hex(bootstrapper::secret, crypto::proof_message(nonce, instance_id));
 	}
 
 	std::string make_server_proof(const uint64_t nonce, const uint64_t instance_id) {
-		auto message = client_proof_message(nonce, instance_id);
-		message.append("server");
-
-		const auto& secret = bootstrapper::secret;
-		return crypto::to_hex(crypto::hmac_sha256(secret.data(), secret.size(),
-			message.data(), message.size()));
+		return crypto::proof_hex(bootstrapper::secret, crypto::server_proof_message(nonce, instance_id));
 	}
 }
 
 void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 	const auto handshake = std::static_pointer_cast<handshake_packet>(packet);
 	if (handshake == nullptr) {
-		PLOGE.printf("Empty handshake packet");
+		PLOGE.printf("Handshake packet could not be cast");
 		return;
 	}
 

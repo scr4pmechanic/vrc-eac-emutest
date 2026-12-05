@@ -41,6 +41,10 @@ namespace {
 	// A sink that cannot open retries at this cadence instead of once per record.
 	constexpr ULONGLONG OPEN_RETRY_MS = 1000;
 
+	// Names the temporary files in write_file. Atomic because two server threads publish
+	// the same state file at the same moment.
+	std::atomic<uint32_t> write_counter = 0;
+
 	enum class host_mode {
 		// No loader in play. Own window, own file.
 		standalone,
@@ -318,8 +322,17 @@ namespace {
 		void close() {
 			plog::util::MutexLock lock(m_mutex);
 			if (m_file != INVALID_HANDLE_VALUE) {
+				FlushFileBuffers(m_file);
 				CloseHandle(m_file);
 				m_file = INVALID_HANDLE_VALUE;
+			}
+		}
+
+		// For a process that is about to end without a detach.
+		void flush() {
+			plog::util::MutexLock lock(m_mutex);
+			if (m_file != INVALID_HANDLE_VALUE) {
+				FlushFileBuffers(m_file);
 			}
 		}
 
@@ -625,6 +638,10 @@ void utils::init_logging(const char* app_name, const bool allow_loader, const bo
 	}
 }
 
+void utils::flush_logging() {
+	file_sink()->flush();
+}
+
 void utils::shutdown_logging() {
 	log_bridge::stop();
 	file_sink()->close();
@@ -648,16 +665,22 @@ void utils::sleep(const unsigned int ms) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
-void utils::wait_for_acknowledge(const unsigned int seconds) {
+void utils::wait_for_acknowledge(const unsigned int seconds, const bool terminate) {
 	// Detached because both exit() and system("pause") run under the loader lock when
-	// reached from DllMain. The process ends when the wait is over.
-	std::thread([seconds] {
+	// reached from DllMain. The process ends when the wait is over, unless the caller
+	// wants to carry on.
+	std::thread([seconds, terminate] {
 		if (has_console()) {
 			std::getchar();
 		} else {
 			std::this_thread::sleep_for(std::chrono::seconds(seconds));
 		}
-		TerminateProcess(GetCurrentProcess(), 1);
+
+		// Anything still buffered is part of the explanation.
+		flush_logging();
+		if (terminate) {
+			TerminateProcess(GetCurrentProcess(), 1);
+		}
 	}).detach();
 }
 
@@ -672,12 +695,58 @@ std::optional<std::string> utils::read_file(const std::string& path) {
 }
 
 bool utils::write_file(const std::string& path, const std::string& content) {
-	std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-	if (!stream) {
+	// Temporary file plus rename. Truncating the target in place left a window in which a
+	// crash, or the other half reading at the wrong moment, saw a fragment.
+	//
+	// The temporary name is unique per call. Both listeners publish the TLS state at the
+	// same instant and the fixed ".tmp" made the second CreateFileW fail on a sharing
+	// violation, which read as "could not write eac-emu.tls" and cost the client its
+	// whole state wait. The share mode below covers the overlap as well.
+	const std::string temporary = path + "." + std::to_string(GetCurrentProcessId()) + "."
+		+ std::to_string(write_counter.fetch_add(1)) + ".tmp";
+	const auto wide_temporary = to_wide(temporary);
+	const auto wide_path = to_wide(path);
+	if (wide_temporary.empty() || wide_path.empty()) {
 		return false;
 	}
 
-	stream.write(content.data(), static_cast<std::streamsize>(content.size()));
-	stream.flush();
-	return static_cast<bool>(stream);
+	const HANDLE file = CreateFileW(wide_temporary.c_str(), GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+
+	bool ok = true;
+	size_t written_total = 0;
+	while (written_total < content.size()) {
+		const auto remaining = content.size() - written_total;
+		const DWORD chunk = static_cast<DWORD>(
+			remaining > 0x10000 ? 0x10000 : remaining);
+
+		DWORD written = 0;
+		if (!WriteFile(file, content.data() + written_total, chunk, &written, nullptr) || written == 0) {
+			ok = false;
+			break;
+		}
+		written_total += written;
+	}
+
+	if (ok) {
+		ok = FlushFileBuffers(file) != 0;
+	}
+	CloseHandle(file);
+
+	if (!ok) {
+		DeleteFileW(wide_temporary.c_str());
+		return false;
+	}
+
+	// WRITE_THROUGH so the rename itself is on disk before the next launch can read it.
+	if (!MoveFileExW(wide_temporary.c_str(), wide_path.c_str(),
+		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		DeleteFileW(wide_temporary.c_str());
+		return false;
+	}
+	return true;
 }
