@@ -12,9 +12,11 @@
 #include "hv/requests.h"
 #include "sock/packet_sender.h"
 
-emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file)
+emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
+	bool use_tls, bool verify, bool allow_plaintext)
 	: address(std::move(address)), http_port(http_port),
-	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)), client() {
+	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)), client(),
+	  tls_enabled(use_tls), verify_peer(verify), allow_plaintext(allow_plaintext) {
 	instance = this;
 }
 
@@ -25,20 +27,16 @@ void emulator_client::connect(int tcp_port) {
 	client.set_packet_handler(handler);
 
 	if (tls_available()) {
-		// Verified against the certificate the server generated for itself, which is what
-		// makes an impostor on the port fail instead of silently succeeding.
-		//
 		// withTLS() copies the options onto the client and forces the client endpoint.
-		// hssl_ctx_init() on its own only builds a context that nothing references, which
-		// left libhv on its default context - no CA, verification on - so every wss://
-		// connect failed against the self-signed certificate.
+		// verify_peer stays 0 when the server's certificate was not copied over, which
+		// keeps the connection encrypted instead of refusing it outright.
 		ssl_options.endpoint = HSSL_CLIENT;
-		ssl_options.ca_file = ca_file.c_str();
-		ssl_options.verify_peer = 1;
+		ssl_options.ca_file = verify_peer ? ca_file.c_str() : nullptr;
+		ssl_options.verify_peer = verify_peer ? 1 : 0;
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
-	client.run(address, tcp_port, tls_available());
+	client.run(address, tcp_port, tls_available(), allow_plaintext);
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {

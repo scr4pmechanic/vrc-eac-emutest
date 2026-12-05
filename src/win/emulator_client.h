@@ -3,6 +3,7 @@
 #include <hv/hssl.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "common/api/request.h"
@@ -17,29 +18,50 @@ class emulator_client {
 	std::string address;
 	int http_port;
 
-	// Shared secret and the generated certificate. Both are produced by the server half
-	// and read from the shared config, so nothing here is user-supplied.
+	// Issued by the server in the handshake reply and held in memory only, so nothing
+	// here is user-supplied and nothing has to be copied between machines.
+	mutable std::mutex secret_mutex;
 	std::string shared_secret;
+
 	std::string ca_file;
 	hssl_ctx_opt_t ssl_options{};
+	bool tls_enabled = false;
+	bool verify_peer = false;
+	bool allow_plaintext = true;
 
 	websocket_client client;
 	std::shared_ptr<packet_sender> sender;
 
 public:
-	emulator_client(std::string address, int http_port, std::string secret, std::string ca_file);
+	emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
+		bool use_tls, bool verify, bool allow_plaintext);
 
 	void connect(int tcp_port);
 
 	void send_packet(std::shared_ptr<packet> packet);
 
-	const std::string& secret() const {
+	// A copy, so a caller can hold it across a rotation without racing the handshake.
+	std::string secret() const {
+		std::lock_guard lock(secret_mutex);
 		return shared_secret;
 	}
 
-	// Whether a certificate was available to try. Fixed at construction.
+	// Called once when the server issues a session secret.
+	void set_secret(const std::string& value) {
+		std::lock_guard lock(secret_mutex);
+		shared_secret = value;
+	}
+
+	// Called on a proof mismatch, so the next reconnect asks for a fresh one instead of
+	// failing against a stale value forever.
+	void clear_secret() {
+		std::lock_guard lock(secret_mutex);
+		shared_secret.clear();
+	}
+
+	// Whether TLS was asked for at all. Fixed at construction.
 	bool tls_available() const {
-		return !ca_file.empty();
+		return tls_enabled;
 	}
 
 	// Whether the transport is on TLS right now. Follows the client, because a failed

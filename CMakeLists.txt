@@ -178,8 +178,10 @@ function(eosemulator_harden_openssl target)
         # Fixed names: the import table carries whichever pair this OpenSSL shipped, and
         # LNK4199 (delay-load ignored, no imports) is a harmless warning for the rest.
         foreach(_name
+                libssl-4-x64.dll libcrypto-4-x64.dll
                 libssl-3-x64.dll libcrypto-3-x64.dll
                 libssl-1_1-x64.dll libcrypto-1_1-x64.dll
+                libssl-4.dll libcrypto-4.dll
                 libssl-3.dll libcrypto-3.dll
                 libssl-1_1.dll libcrypto-1_1.dll)
             target_link_options(${target} PRIVATE "/DELAYLOAD:${_name}")

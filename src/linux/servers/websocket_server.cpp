@@ -306,6 +306,22 @@ void websocket_server::run_server(int port) {
 	if (!tls) {
 		server->setPort(port);
 	}
+	server->setThreadNum(4);
+
+	const auto host = bootstrapper::bind_address;
+	const int result = server->run();
+
+	// A configured address can be absent at startup: a Tailscale or VPN interface is not
+	// up until its service is, and the retry loop below would otherwise retry the same
+	// missing address thirty times and never listen on anything. Fall back to every
+	// interface and say so, loudly, because the SAN may not cover what clients dial.
+	if (result != 0 && !stopping.load() && host != "0.0.0.0") {
+		PLOGW.printf("Bind to %s failed (%d), retrying on every interface", host.c_str(), result);
+		bootstrapper::bind_address = "0.0.0.0";
+		server->setHost("0.0.0.0");
+		server->run();
+	}
+	
 	// SO_REUSEADDR is already on: hv::ServerBase::reuse_addr defaults to 1, so a socket
 	// left in TIME_WAIT by a previous instance does not refuse the rebind.
 	server->setThreadNum(4);

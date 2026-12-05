@@ -127,23 +127,38 @@ void websocket_client::watch_tls_handshake() {
 			return;
 		}
 
-		PLOGW.printf("No TLS connection after %lld ms, retrying in plaintext",
-			static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
+		// With plaintext disallowed there is nothing to fall back to, so say so instead
+		// of quietly downgrading.
+		if (!allow_plaintext) {
+			PLOGE.printf("No TLS connection after %lld ms and plaintext is disallowed",
+				static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
+			return;
+		}
 
-		client.stop();
-		tls = false;
-		open_address(plain_address);
+		retry_plain();
 	}).detach();
 }
 
-void websocket_client::run(std::string const& server_address, int port, const bool use_tls) {
+void websocket_client::retry_plain() {
+	PLOGW.printf("No TLS connection after %lld ms, retrying in plaintext",
+		static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
+
+	// close(), not stop(): stop() joins the IO loop and sets worker_stopping, so the
+	// packet worker would exit here and nothing would ever dispatch again.
+	tls = false;
+	client.stop();
+	open_address(plain_address);
+}
+
+void websocket_client::run(std::string const& server_address, int port, const bool use_tls,
+	const bool allow_plaintext) {
 	tls_address = std::format("wss://{}:{}/", server_address, port);
 	plain_address = std::format("ws://{}:{}/", server_address, port);
 	tls = use_tls;
+	this->allow_plaintext = allow_plaintext;
 
 	// Started once. A fallback re-opens the socket, it does not start a second drainer.
-	if (!worker_started) {
-		worker_started = true;
+	if (!worker_started.exchange(true)) {
 		std::thread([this] { worker_loop(); }).detach();
 	}
 

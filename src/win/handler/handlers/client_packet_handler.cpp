@@ -69,13 +69,15 @@ void client_packet_handler::on_connected() {
 	packet->generation = generation;
 	packet->client_nonce = process_nonce();
 
-	// Prove possession of the shared secret over the fresh nonce. The TLS certificate
-	// already stops an impostor, but this keeps the transport authenticated even when a
-	// build without OpenSSL falls back to plaintext.
-	if (const auto* instance = emulator_client::get_instance();
-		instance != nullptr && !instance->secret().empty()) {
-		packet->client_proof = crypto::proof_hex(instance->secret(),
-			crypto::proof_message(packet->client_nonce, packet->instance_id));
+	// Prove possession of the secret once one has been issued. The first connection has
+	// none, so the reply carries it instead. The TLS certificate already stops an
+	// impostor, but this keeps the transport authenticated even over plaintext.
+	if (const auto* instance = emulator_client::get_instance(); instance != nullptr) {
+		const auto secret = instance->secret();
+		if (!secret.empty()) {
+			packet->client_proof = crypto::proof_hex(secret,
+				crypto::proof_message(packet->client_nonce, packet->instance_id));
+		}
 	}
 
 	send_packet(packet);
@@ -168,13 +170,31 @@ void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {
 
 	handshake_answered.store(true);
 
-	if (const auto* instance = emulator_client::get_instance();
-		instance != nullptr && !instance->secret().empty()) {
-		const auto expected = crypto::proof_hex(instance->secret(),
+	auto* instance = emulator_client::get_instance();
+	if (instance == nullptr) {
+		return;
+	}
+
+	const auto secret = instance->secret();
+	if (secret.empty()) {
+		// Nothing to verify against, so the reply carries the secret rather than a proof
+		// over it. The server only does this when the client sent no proof, so the two
+		// cases cannot be confused.
+		if (handshake->server_proof.empty()) {
+			PLOGE.printf("The server did not send a session secret");
+		} else {
+			instance->set_secret(handshake->server_proof);
+			PLOGI.printf("Received the session secret from the server");
+		}
+	} else {
+		const auto expected = crypto::proof_hex(secret,
 			crypto::server_proof_message(handshake->client_nonce, handshake->instance_id));
 
 		if (!crypto::constant_time_equals(expected, handshake->server_proof)) {
+			// The server rotated, or this is not the server we talked to. Drop the stale
+			// copy so the next reconnect asks for a fresh one instead of failing forever.
 			PLOGE.printf("Server proof mismatch, the peer is not the expected server");
+			instance->clear_secret();
 		}
 	}
 

@@ -118,6 +118,18 @@ void http_server::init() {
 		server.setPort(port);
 	}
 	server.setThreadNum(4);
+
+	const auto host = bootstrapper::bind_address;
+	const int result = server.run();
+
+	if (result != 0 && host != "0.0.0.0") {
+		PLOGW.printf("HTTP bind to %s failed (%d), retrying on every interface", host.c_str(), result);
+		bootstrapper::bind_address = "0.0.0.0";
+		server.setHost("0.0.0.0");
+		server.run();
+	}
+	
+	server.setThreadNum(4);
 	server.run();
 }
 

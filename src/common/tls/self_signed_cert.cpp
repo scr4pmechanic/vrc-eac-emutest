@@ -36,6 +36,7 @@ namespace {
 	// Each row is a library pair to try, newest first. A plain array rather than a
 	// braced list of initializer_lists: a range-for over the latter does not deduce.
 	constexpr const char* LIBRARY_PAIRS[][2] = {
+		{ "libssl-4-x64.dll", "libcrypto-4-x64.dll" },
 		{ "libssl-3-x64.dll", "libcrypto-3-x64.dll" },
 		{ "libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll" },
 	};

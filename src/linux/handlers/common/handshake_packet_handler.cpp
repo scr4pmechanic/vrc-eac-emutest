@@ -19,12 +19,14 @@ namespace {
 	// blinked and both are still good.
 	uint64_t known_instance_id = 0;
 
-	std::string expected_client_proof(const uint64_t nonce, const uint64_t instance_id) {
-		return crypto::proof_hex(bootstrapper::secret, crypto::proof_message(nonce, instance_id));
+	std::string expected_client_proof(const std::string& secret, const uint64_t nonce,
+		const uint64_t instance_id) {
+		return crypto::proof_hex(secret, crypto::proof_message(nonce, instance_id));
 	}
 
-	std::string make_server_proof(const uint64_t nonce, const uint64_t instance_id) {
-		return crypto::proof_hex(bootstrapper::secret, crypto::server_proof_message(nonce, instance_id));
+	std::string make_server_proof(const std::string& secret, const uint64_t nonce,
+		const uint64_t instance_id) {
+		return crypto::proof_hex(secret, crypto::server_proof_message(nonce, instance_id));
 	}
 }
 
@@ -35,28 +37,8 @@ void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 		return;
 	}
 
-	// A secret is generated on first run, so an empty one only means the config was
-	// blanked by hand.
-	if (bootstrapper::secret.empty()) {
-		PLOGW.printf("No shared secret configured, accepting the client unauthenticated");
-	} else if (handshake->client_proof.empty()) {
-		// Not fatal. The Windows half reads the same config, so this only happens when it
-		// got there before the secret was written out. Dropping the connection here used
-		// to make a fresh install fail its first handshake for no reason; the next one
-		// carries a proof, and the reply is signed either way.
-		PLOGW.printf("Handshake carried no proof, accepting it unauthenticated");
-		handshake->server_proof = make_server_proof(handshake->client_nonce, handshake->instance_id);
-	} else {
-		const auto expected = expected_client_proof(handshake->client_nonce, handshake->instance_id);
-		if (!crypto::constant_time_equals(expected, handshake->client_proof)) {
-			PLOGW.printf("Handshake proof mismatch, dropping the client");
-			websocket_server::close_current();
-			return;
-		}
-
-		handshake->server_proof = make_server_proof(handshake->client_nonce, handshake->instance_id);
-	}
-
+	// The new-process branch runs first and tears down, which also clears the secret.
+	// Authenticating before it would issue a value that the teardown then wipes.
 	if (handshake->instance_id != known_instance_id) {
 		PLOGI.printf("Handshake from a new client process (instance=%llu), starting clean",
 			static_cast<unsigned long long>(handshake->instance_id));
@@ -74,9 +56,31 @@ void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 		handshake->session_alive = 0;
 	}
 
+	// The secret lives in memory for the life of the session. The client has none on its
+	// first connection, and loses it on a restart, so an absent one on either side means
+	// this is the moment to mint a new one and hand it back. The reply's proof slot
+	// carries the raw secret in that case, which the client can tell apart because it
+	// knows whether it sent a proof.
+	const auto secret = bootstrapper::current_secret();
+
+	if (secret.empty() || handshake->client_proof.empty()) {
+		bootstrapper::rotate_secret();
+		handshake->server_proof = bootstrapper::current_secret();
+		PLOGI.printf("Issued a session secret to the client");
+	} else {
+		const auto expected = expected_client_proof(secret, handshake->client_nonce, handshake->instance_id);
+		if (!crypto::constant_time_equals(expected, handshake->client_proof)) {
+			PLOGW.printf("Handshake proof mismatch, dropping the client");
+			websocket_server::close_current();
+			return;
+		}
+
+		handshake->server_proof = make_server_proof(secret, handshake->client_nonce, handshake->instance_id);
+	}
+
 	PLOGD.printf("Handshake packet: timestamp=%lld generation=%u alive=%u",
 		handshake->timestamp, handshake->generation, handshake->session_alive);
 
-	// Echo it back with the verdict and the server's own proof.
+	// Echo it back with the verdict and either the proof or the new secret.
 	websocket_server::send_packet(packet);
 }

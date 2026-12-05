@@ -216,6 +216,7 @@ namespace {
 		json["tcp"] = 7777;
 		json["http"] = 7778;
 		json["tls"] = false;
+		json["require_tls"] = false;
 		json["strict_hook"] = true;
 		json["terminate_stale"] = true;
 		json["logger"] = "info";
@@ -228,6 +229,7 @@ namespace {
 		PLOGI.printf("Wrote a starter config to %s, using it for this launch", path.c_str());
 		PLOGW.printf("bind=0.0.0.0 serves every interface; set 127.0.0.1 to restrict it to this host");
 		PLOGW.printf("if tls is on, list the address the client dials in names, or its certificate will not match");
+		PLOGW.printf("require_tls refuses to serve plaintext when the OpenSSL runtime is missing");
 	}
 
 	bool read_switch(const nlohmann::json& config, const char* key, const bool fallback) {

@@ -1,39 +1,20 @@
 #include "emulator_initializer.h"
 
-#include <chrono>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "common/tls/self_signed_cert.h"
 #include "common/utils.h"
 #include "win/emulator_client.h"
 
 namespace {
-	// This side is the client, so it owns client.json. The bind address and the secret
-	// live with the server half and are read from there.
+	// This side is the client, so it owns client.json. The server owns server.json.
 	std::string config_path() {
 		const auto dir = utils::executable_directory();
 		if (dir.empty()) {
 			return "client.json";
 		}
 		return dir + "\\client.json";
-	}
-
-	std::string secret_path() {
-		const auto dir = utils::executable_directory();
-		if (dir.empty()) {
-			return "eac-emu.secret";
-		}
-		return dir + "\\eac-emu.secret";
-	}
-
-	std::string tls_state_path() {
-		const auto dir = utils::executable_directory();
-		if (dir.empty()) {
-			return "eac-emu.tls";
-		}
-		return dir + "\\eac-emu.tls";
 	}
 
 	std::string trim(const std::string& value) {
@@ -57,8 +38,6 @@ namespace {
 		return fallback;
 	}
 
-	// logger may be a bool (kept for existing configs) or a level name, so a noisy
-	// session can be dialled down without a rebuild.
 	plog::Severity parse_severity(const nlohmann::json& config) {
 		const nlohmann::json* value = nullptr;
 		if (config.contains("logger")) {
@@ -95,8 +74,6 @@ namespace {
 		return plog::none;
 	}
 
-	// Invalid ports and addresses used to fall through to the constructor and only show
-	// up as a connect that never completes.
 	bool valid_port(int port) {
 		return port > 0 && port <= 65535;
 	}
@@ -104,26 +81,6 @@ namespace {
 	void announce(const std::string& path) {
 		PLOGI.printf("client.json was missing, wrote a starter file to %s", path.c_str());
 		PLOGW.printf("Set ip to the server's address, then start the game again");
-	}
-
-	// The server clears eac-emu.tls at startup and writes the mode it will actually
-	// serve, from the listener thread. Reading once raced that: a client that won chose
-	// plaintext against a TLS listener and the handshake never completed. Wait for the
-	// new value instead; the timeout only matters if the listener never came up.
-	constexpr auto TLS_STATE_TIMEOUT = std::chrono::milliseconds(3000);
-
-	bool wait_for_tls_state(const std::string& path, bool& active) {
-		const auto deadline = std::chrono::steady_clock::now() + TLS_STATE_TIMEOUT;
-		for (;;) {
-			if (const auto stored = utils::read_file(path); stored.has_value()) {
-				active = trim(stored.value()) == "1";
-				return true;
-			}
-			if (std::chrono::steady_clock::now() >= deadline) {
-				return false;
-			}
-			utils::sleep(25);
-		}
 	}
 
 	// An install from before the split has one config.json. Seed client.json from it once
@@ -165,8 +122,7 @@ namespace {
 emulator_client* client;
 EmulatorStauts emulator_initializer::init() {
 	// VRChat calls EOS_Initialize more than once. Without this, each call builds a
-	// second client, opens a second socket, and abandons the first — which is the
-	// connect/close flap you see in the first second of every launch.
+	// second client, opens a second socket, and abandons the first.
 	if (client != nullptr) {
 		PLOGD.printf("Emulator client already running, reusing it");
 		return EmulatorStauts::OK;
@@ -188,6 +144,8 @@ EmulatorStauts emulator_initializer::init() {
 		json["ip"] = "127.0.0.1";
 		json["tcp"] = 7777;
 		json["http"] = 7778;
+		json["tls"] = false;
+		json["require_tls"] = false;
 		json["logger"] = "info";
 		utils::write_file(path, json.dump(4));
 
@@ -195,8 +153,6 @@ EmulatorStauts emulator_initializer::init() {
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
-	// parse() throws on malformed input, and nothing above it catches, so a stray comma
-	// in a hand-edited file would take the process down through DllMain-adjacent code.
 	nlohmann::json json;
 	try {
 		json = nlohmann::json::parse(config.value());
@@ -227,36 +183,45 @@ EmulatorStauts emulator_initializer::init() {
 		PLOGW.printf("client.json still holds the placeholder address, connect will fail");
 	}
 
-	// The server half generates the secret and publishes the TLS state; this half only
-	// reads them. The secret is per install, so on a two-machine setup it has to be
-	// copied from the server folder; without it the handshake is accepted unauthenticated.
-	const auto stored_secret = utils::read_file(secret_path());
-	const auto secret = stored_secret.has_value() ? trim(stored_secret.value()) : std::string();
-	if (secret.empty()) {
-		PLOGW.printf("No eac-emu.secret beside the game, the handshake will be unauthenticated "
-			"(copy it from the server folder to authenticate)");
-	}
-
-	bool tls_active = false;
-	if (!wait_for_tls_state(tls_state_path(), tls_active)) {
-		PLOGW.printf("The server has not published a TLS mode, assuming plaintext");
-		tls_active = false;
-	}
+	// Decided from this half's own client.json. The server writes eac-emu.tls next to
+	// itself, which a client on another machine never sees, so that file cannot be the
+	// source of truth here.
+	const bool tls_wanted = json.contains("tls") && json["tls"].is_boolean() && json["tls"].get<bool>();
+	const bool tls_required = json.contains("require_tls") && json["require_tls"].is_boolean()
+		&& json["require_tls"].get<bool>();
 
 	std::string ca_file;
-	if (tls_active && tls::openssl_available() &&
-		tls::certificate_available(directory, ca_file)) {
-		PLOGD.printf("Using the generated certificate at %s", ca_file.c_str());
-	} else {
-		if (tls_active) {
-			PLOGW.printf("TLS is active but the certificate is not usable, running in plaintext");
+	bool use_tls = false;
+	bool verify = false;
+
+	if (tls_wanted) {
+		if (!tls::openssl_available()) {
+			PLOGW.printf("tls is on but the OpenSSL runtime is not present");
+		} else if (tls::certificate_available(directory, ca_file)) {
+			// Only possible when the server's certificate was copied here as well.
+			use_tls = true;
+			verify = true;
+			PLOGD.printf("Verifying the server against %s", ca_file.c_str());
 		} else {
-			PLOGW.printf("TLS is not active for this install, the transport will run in plaintext");
+			// Encrypted but unauthenticated. Still better than plaintext, and the only
+			// option when the certificate was not copied over.
+			PLOGW.printf("No eac-emu-cert.pem beside the game, TLS will run unverified "
+				"(copy it from the server folder to verify the peer)");
+			use_tls = true;
 		}
-		ca_file.clear();
 	}
 
-	client = new emulator_client(address, http_port, secret, ca_file);
+	if (!use_tls) {
+		if (tls_required) {
+			PLOGE.printf("require_tls is on and TLS is unavailable, refusing to use plaintext");
+			return EmulatorStauts::REQUIRED_CLOSE;
+		}
+		PLOGW.printf("TLS is off for this install, the transport will run in plaintext");
+	}
+
+	// The secret is issued by the server in the handshake and lives only in memory, so
+	// there is nothing to read from disk and nothing to keep in sync between machines.
+	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify, !tls_required);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }
