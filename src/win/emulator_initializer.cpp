@@ -4,6 +4,7 @@
 #include <string>
 
 #include "common/tls/self_signed_cert.h"
+#include "common/transport_probe.h"
 #include "common/utils.h"
 #include "win/emulator_client.h"
 
@@ -193,27 +194,30 @@ EmulatorStauts emulator_initializer::init() {
 	// source of truth here.
 	const bool tls = json.contains("tls") && json["tls"].is_boolean() && json["tls"].get<bool>();
 
+	// No switch on this side. The server decides, and the client asks which one it is
+	// before connecting.
 	std::string ca_file;
-	bool verify = false;
+	const bool verify = false;
 
-	if (tls) {
-		if (tls::certificate_available(directory, ca_file)) {
-			// Only possible when the server's certificate was copied here as well.
-			verify = true;
-			PLOGD.printf("Verifying the server against %s", ca_file.c_str());
-		} else {
-			// Encrypted but unauthenticated. Still better than plaintext, and the only
-			// option when the certificate was not copied over.
-			PLOGW.printf("No eac-emu-cert.pem beside the game, TLS will run unverified "
-				"(copy it from the server folder to verify the peer)");
-		}
-	} else {
-		PLOGI.printf("tls is off for this install, the transport will run in plaintext");
+	const auto detected = transport::probe(address, http_port);
+	bool use_tls = true;
+
+	switch (detected) {
+	case transport::kind::tls:
+		PLOGI.printf("Server on %s:%d answered over TLS, connecting with TLS", address.c_str(), http_port);
+		break;
+	case transport::kind::plaintext:
+		PLOGI.printf("Server on %s:%d answered in plaintext, connecting without TLS", address.c_str(), http_port);
+		use_tls = false;
+		break;
+	default:
+		PLOGW.printf("Could not tell how %s:%d is served, trying TLS first", address.c_str(), http_port);
+		break;
 	}
 
 	// The secret is issued by the server in the handshake and lives only in memory, so
 	// there is nothing to read from disk and nothing to keep in sync between machines.
-	client = new emulator_client(address, http_port, std::string(), ca_file, tls, verify);
+	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }

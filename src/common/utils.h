@@ -14,10 +14,9 @@ public:
 	// unless the caller asks for the file.
 	static void init_logging(const char* app_name, bool allow_loader, bool file_with_loader);
 
-	// Points libhv's logger at the plog sinks and turns off its own rotating file, so a
-	// session produces one log instead of two interleaved ones with different clocks and
-	// no shared ordering. Idempotent; call it again after anything that may have set
-	// libhv's file logger back up.
+	// Routes libhv's records through plog so they carry the same shape as everything
+	// else, and stops it writing its own rotating file. Idempotent; call it again after
+	// anything that may have set libhv's file logger back up.
 	static void bind_libhv_logging();
 
 	// Pushes the file sink to disk. Call before anything that ends the process without

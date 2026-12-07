@@ -16,15 +16,6 @@
 #include "../bootstrapper.h"
 
 namespace {
-	// The listener keeps a pointer to this for its whole life, so it cannot be on init()'s
-	// stack.
-	hssl_ctx_opt_t ssl_options{};
-
-	// ssl_options holds bare pointers. cert_file/key_file are reassigned by the generator,
-	// so the option pointers get their own storage that is only written before use.
-	std::string ssl_cert;
-	std::string ssl_key;
-
 	int bad_request(HttpResponse* resp, const char* reason) {
 		PLOGE.printf("Bad request: %s", reason);
 		// status_code is http_status, an enum; a bare 400 does not convert.
@@ -36,7 +27,7 @@ namespace {
 void http_server::init() {
 	// Blocks until the pair is ready. A second caller waits here instead of returning on
 	// a latch that is set before the keygen has finished.
-	bootstrapper::ensure_certificate(bootstrapper::directory);
+	bootstrapper::ensure_certificate();
 
 	HttpService router;
 	router.POST("/task", [](HttpRequest* req, HttpResponse* resp) {
@@ -89,19 +80,7 @@ void http_server::init() {
 
 	// /task carries the VRChat auth token, so this endpoint matters more than the
 	// anticheat socket does. tls on means TLS or nothing.
-	bool tls = false;
-	if (bootstrapper::tls_requested && !bootstrapper::cert_file.empty()
-		&& !bootstrapper::key_file.empty()) {
-		ssl_cert = bootstrapper::cert_file;
-		ssl_key = bootstrapper::key_file;
-
-		ssl_options.endpoint = HSSL_SERVER;
-		ssl_options.crt_file = ssl_cert.c_str();
-		ssl_options.key_file = ssl_key.c_str();
-		ssl_options.verify_peer = 0;
-		tls = true;
-	}
-
+	bool tls = bootstrapper::tls_requested && !bootstrapper::material.cert_pem.empty();
 	if (bootstrapper::tls_requested && !tls) {
 		PLOGF.printf("HTTP task endpoint: no certificate is available");
 	}
@@ -120,17 +99,22 @@ void http_server::init() {
 		server.setHost(host.c_str());
 		server.setThreadNum(4);
 
+		// A fresh context per attempt: the listener owns it and frees it with itself.
+		hssl_ctx_t context = nullptr;
 		if (tls) {
-			if (server.newSslCtx(&ssl_options) == 0) {
-				server.https_port = port;
-				PLOGI.printf("HTTP task endpoint listening with TLS on %s:%d", host.c_str(), port);
-			} else {
+			context = static_cast<hssl_ctx_t>(tls::server_context(bootstrapper::material));
+			if (context == nullptr) {
 				PLOGF.printf("TLS context failed for HTTP, listening in plaintext");
 				tls = false;
 				bootstrapper::publish_tls_state(bootstrapper::directory, false);
 			}
 		}
-		if (!tls) {
+
+		if (context != nullptr) {
+			server.setSslCtx(context);
+			server.https_port = port;
+			PLOGI.printf("HTTP task endpoint listening with TLS on %s:%d", host.c_str(), port);
+		} else {
 			server.setPort(port);
 		}
 

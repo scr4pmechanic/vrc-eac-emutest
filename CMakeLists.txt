@@ -75,6 +75,10 @@ find_package(OpenSSL REQUIRED)
 add_library(eosemulator_common OBJECT
         src/common/utils.cpp
         src/common/utils.h
+        src/common/hv_log.cpp
+        src/common/hv_log.h
+        src/common/transport_probe.cpp
+        src/common/transport_probe.h
         src/common/log_bridge.cpp
         src/common/log_bridge.h
         src/common/crypto/sha256.cpp
@@ -145,6 +149,11 @@ function(eosemulator_require_openssl target)
 
     target_link_libraries(${target} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     target_compile_definitions(${target} PRIVATE WITH_OPENSSL=1)
+
+    # transport_probe.cpp is compiled into the shared object library, but the import
+    # library has to be on the link line of the thing that ends up as a DLL. hv_static
+    # already pulls it in transitively; this makes it explicit.
+    target_link_libraries(${target} PRIVATE ws2_32)
 
     # IMPORTED_LOCATION for these targets is the import library, not the DLL, so the
     # type is what says whether there is anything to deploy at all.

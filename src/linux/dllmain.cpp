@@ -1,3 +1,11 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+// winsock.h and winsock2.h cannot both be in. Windows.h pulls winsock.h unless this is
+// set, and anything that includes openssl/ssl.h pulls winsock2.h.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <Windows.h>
 #include <plog/Log.h>
 #include <tlhelp32.h>

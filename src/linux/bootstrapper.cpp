@@ -14,7 +14,6 @@
 
 #include "api/api_handler_registry.h"
 #include "common/eos/eos_anticheat_types.h"
-#include "common/tls/self_signed_cert.h"
 #include "eos/eos.h"
 #include "eos/eos_anticheat.h"
 #include "eos/eos_platform.h"
@@ -34,6 +33,11 @@ namespace {
 
 	constexpr auto CLIENT_GRACE = std::chrono::seconds(10);
 
+	// A handshake for a new client process arrives a few milliseconds after the replay
+	// that already built the platform. Tearing that platform down and rebuilding it is a
+	// full EOS re-create per launch and logs "FinalizeInit did not occur".
+	constexpr auto FRESH_CLIENT_WINDOW = std::chrono::seconds(3);
+
 	// Hex characters. 32 of them is 128 bits.
 	constexpr size_t SECRET_LENGTH = 32;
 
@@ -42,6 +46,9 @@ namespace {
 
 	bool teardown_pending = false;
 	std::chrono::steady_clock::time_point disconnected_at{};
+
+	// When the current connection was accepted. Zero until the first one.
+	std::chrono::steady_clock::time_point connected_at{};
 
 	std::string generate_secret() {
 		std::random_device device;
@@ -121,8 +128,8 @@ std::string bootstrapper::current_secret() {
 }
 
 void bootstrapper::publish_tls_state(const std::string& directory, const bool active) {
-	// Kept for the record and for a single-machine install. A client on another host has
-	// its own copy and decides from its own client.json instead.
+	// A two-byte flag, not material. A client on another host has its own copy of this
+	// and decides from its own client.json instead.
 	std::lock_guard lock(publish_mutex);
 	if (!utils::write_file(tls_state_path(directory), active ? "1\n" : "0\n")) {
 		PLOGE.printf("Could not write %s", tls_state_path(directory).c_str());
@@ -217,25 +224,10 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 	}
 	bootstrapper::strict_hook = config["strict_hook"].get<bool>();
 
-	// An existing pair is adopted as is. When there is none the paths are left empty on
-	// purpose: the listener generates the pair and fills them in. Clearing them here on
-	// a miss was what made a fresh install serve plaintext with tls=1.
-	std::string existing;
-	if (bootstrapper::tls_requested && tls::certificate_available(directory, existing)
-		&& utils::read_file(tls::key_path(directory)).has_value()) {
-		bootstrapper::cert_file = existing;
-		bootstrapper::key_file = tls::key_path(directory);
-	} else {
-		bootstrapper::cert_file.clear();
-		bootstrapper::key_file.clear();
-	}
-
-	// Published now only when the answer is already known. With tls on and no pair the
-	// listener publishes the truth once it has one.
+	// Nothing is adopted from disk any more: the pair is built per process by the
+	// listener, so there is no existing pair to look for.
 	if (!bootstrapper::tls_requested) {
 		publish_tls_state(directory, false);
-	} else if (!bootstrapper::cert_file.empty()) {
-		publish_tls_state(directory, true);
 	}
 
 	if (dirty) {
@@ -249,14 +241,19 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 		bootstrapper::cert_names.size(),
 		bootstrapper::tls_requested ? 1 : 0,
 		bootstrapper::strict_hook ? 1 : 0);
+
+	if (bootstrapper::tls_requested && bootstrapper::cert_names.empty()) {
+		PLOGW.printf("names is empty, the certificate only covers localhost; "
+			"list the address clients dial in names to make the SAN meaningful");
+	}
 }
 
-void bootstrapper::ensure_certificate(const std::string& directory) {
+void bootstrapper::ensure_certificate() {
 	static std::mutex mutex;
 	static bool attempted = false;
 
 	// Held across the work. The latch is set here and not earlier because the mutex is
-	// what makes a second caller wait rather than read half-written paths.
+	// what makes a second caller wait rather than read half-written material.
 	std::lock_guard lock(mutex);
 	if (attempted) {
 		return;
@@ -278,17 +275,30 @@ void bootstrapper::ensure_certificate(const std::string& directory) {
 	hosts.push_back("localhost");
 	hosts.push_back("127.0.0.1");
 
-	if (!tls::ensure_certificate(directory, hosts, bootstrapper::cert_file, bootstrapper::key_file)) {
+	if (!tls::generate(hosts, bootstrapper::material)) {
 		PLOGF.printf("The certificate could not be produced");
-		bootstrapper::cert_file.clear();
-		bootstrapper::key_file.clear();
-		publish_tls_state(directory, false);
+		bootstrapper::material.cert_pem.clear();
+		bootstrapper::material.key_pem.clear();
+		publish_tls_state(bootstrapper::directory, false);
+		return;
 	}
+
+	// Printed so two machines can be checked against each other by eye, since nothing
+	// verifies the certificate itself.
+	PLOGI.printf("Ephemeral certificate ready, sha256=%s", tls::fingerprint(bootstrapper::material).c_str());
 }
 
 void bootstrapper::teardown_eos() {
 	if (!eos_platform::is_platform_created()) {
 		PLOGD.printf("Client dropped before the platform was created, nothing to tear down");
+		return;
+	}
+
+	// The platform was built for the connection that is still open, so there is no
+	// previous session to clear. Rebuilding it would cost a full EOS re-create.
+	if (connected_at.time_since_epoch().count() != 0
+		&& std::chrono::steady_clock::now() - connected_at < FRESH_CLIENT_WINDOW) {
+		PLOGD.printf("Platform is newer than the connection, keeping it");
 		return;
 	}
 
@@ -338,6 +348,7 @@ void bootstrapper::emulator_loop() {
 					static_cast<long long>(CLIENT_GRACE.count()));
 			}
 		} else if (!was_connected && connected) {
+			connected_at = std::chrono::steady_clock::now();
 			if (teardown_pending) {
 				teardown_pending = false;
 				PLOGI.printf("Client reconnected inside the grace window, keeping the session (platform=%d session=%d)",

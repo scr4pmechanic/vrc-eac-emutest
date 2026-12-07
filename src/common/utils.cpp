@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -16,15 +17,9 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 
-// hlog and plog both define LOGD/LOGI/LOGW/LOGE/LOGF with different bodies. Only the
-// PLOG* forms are used here, so the redefinition is harmless and the warning is scoped
-// to this inclusion.
-#pragma warning(push)
-#pragma warning(disable : 4005)
-#include <hv/hlog.h>
-#pragma warning(pop)
-
+#include "hv_log.h"
 #include "log_bridge.h"
 
 namespace {
@@ -41,9 +36,16 @@ namespace {
 	// A sink that cannot open retries at this cadence instead of once per record.
 	constexpr ULONGLONG OPEN_RETRY_MS = 1000;
 
+	// How much of the console survives a resize. Lines are re-rendered at the new width
+	// from this, so it is the visible scrollback after a redraw.
+	constexpr size_t HISTORY_LIMIT = 1000;
+
 	// Names the temporary files in write_file. Atomic because two server threads publish
 	// the same state file at the same moment.
 	std::atomic<uint32_t> write_counter = 0;
+
+	// Cleared on detach so the resize watcher stops touching the sinks.
+	std::atomic<bool> resize_watch_alive = true;
 
 	enum class host_mode {
 		// No loader in play. Own window, own file.
@@ -247,6 +249,15 @@ namespace {
 
 	class ConsoleSink : public plog::IAppender {
 	public:
+		// One rendered line, kept so a resize can redraw it. The parts are stored apart
+		// because the colours differ per part and a redraw has to reproduce them.
+		struct entry {
+			std::wstring time;
+			std::wstring function;
+			std::wstring message;
+			WORD attribute = BRACKET_ATTRIBUTE;
+		};
+
 		void write(const plog::Record& record) override {
 			write_line(record.getSeverity(), record.getFunc(), as_wide(record.getMessage()));
 		}
@@ -257,35 +268,90 @@ namespace {
 				return false;
 			}
 
-			// Written in pieces so each run of text can carry its own attribute: white
-			// brackets, green time, white function, light blue tag.
-			write_segment(m_out, BRACKET_ATTRIBUTE, L"[");
-			write_segment(m_out, TIME_ATTRIBUTE, time_digits());
-			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
-			write_segment(m_out, TAG_ATTRIBUTE, L"eac-emu");
-			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
-			write_segment(m_out, BRACKET_ATTRIBUTE, as_wide(function));
-			write_segment(m_out, BRACKET_ATTRIBUTE, L"] ");
+			entry item;
+			item.time = time_digits();
+			item.function = as_wide(function);
+			item.message = message;
+			item.attribute = body_attribute(severity);
 
-			WORD body_attribute = BRACKET_ATTRIBUTE;
-			switch (severity) {
-			case plog::warning:
-				body_attribute = WARNING_ATTRIBUTE;
-				break;
-			case plog::error:
-			case plog::fatal:
-				body_attribute = ERROR_ATTRIBUTE;
-				break;
-			default:
-				break;
-			}
-
-			write_segment(m_out, body_attribute, message + L"\n");
-			SetConsoleTextAttribute(m_out, BRACKET_ATTRIBUTE);
+			render(item);
+			remember(std::move(item));
 			return true;
 		}
 
+		// A resize changes the buffer width and the console does not re-wrap what is
+		// already on it, so text stays hard-wrapped at the old width. Redrawing the tail
+		// at the new width is what makes it readable again.
+		void redraw_if_resized() {
+			plog::util::MutexLock lock(m_mutex);
+			if (!ensure()) {
+				return;
+			}
+
+			CONSOLE_SCREEN_BUFFER_INFO info{};
+			if (!GetConsoleScreenBufferInfo(m_out, &info)) {
+				return;
+			}
+
+			if (info.dwSize.X == m_width) {
+				return;
+			}
+			m_width = info.dwSize.X;
+			redraw();
+		}
+
 	private:
+		static WORD body_attribute(const plog::Severity severity) {
+			switch (severity) {
+			case plog::warning:
+				return WARNING_ATTRIBUTE;
+			case plog::error:
+			case plog::fatal:
+				return ERROR_ATTRIBUTE;
+			default:
+				return BRACKET_ATTRIBUTE;
+			}
+		}
+
+		void render(const entry& item) {
+			// Written in pieces so each run of text can carry its own attribute: white
+			// brackets, green time, white function, light blue tag.
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"[");
+			write_segment(m_out, TIME_ATTRIBUTE, item.time);
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
+			write_segment(m_out, TAG_ATTRIBUTE, L"eac-emu");
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"] [");
+			write_segment(m_out, BRACKET_ATTRIBUTE, item.function);
+			write_segment(m_out, BRACKET_ATTRIBUTE, L"] ");
+			write_segment(m_out, item.attribute, item.message + L"\n");
+			SetConsoleTextAttribute(m_out, BRACKET_ATTRIBUTE);
+		}
+
+		void remember(entry item) {
+			m_history.push_back(std::move(item));
+			while (m_history.size() > HISTORY_LIMIT) {
+				m_history.pop_front();
+			}
+		}
+
+		void redraw() {
+			CONSOLE_SCREEN_BUFFER_INFO info{};
+			if (!GetConsoleScreenBufferInfo(m_out, &info)) {
+				return;
+			}
+
+			const COORD home{ 0, 0 };
+			const auto cells = static_cast<DWORD>(info.dwSize.X) * static_cast<DWORD>(info.dwSize.Y);
+			DWORD written = 0;
+			FillConsoleOutputCharacterW(m_out, L' ', cells, home, &written);
+			FillConsoleOutputAttribute(m_out, BRACKET_ATTRIBUTE, cells, home, &written);
+			SetConsoleCursorPosition(m_out, home);
+
+			for (const auto& item : m_history) {
+				render(item);
+			}
+		}
+
 		bool ensure() {
 			if (m_out != nullptr) {
 				return true;
@@ -302,6 +368,8 @@ namespace {
 
 		plog::util::Mutex m_mutex;
 		HANDLE m_out = nullptr;
+		short m_width = 0;
+		std::deque<entry> m_history;
 	};
 
 	// Append-only, and it gives up quietly rather than dropping the record when the path
@@ -409,6 +477,20 @@ namespace {
 		return &sink;
 	}
 
+	// Polled rather than event driven: ReadConsoleInput would also hand out key events and
+	// take them away from getchar() in wait_for_acknowledge.
+	void start_resize_watch() {
+		std::thread([] {
+			while (resize_watch_alive.load()) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(200));
+				if (!resize_watch_alive.load()) {
+					break;
+				}
+				console_sink()->redraw_if_resized();
+			}
+		}).detach();
+	}
+
 	// Writes a mode line to whichever sink is live. In a loader mode it is buffered so it
 	// still shows up in the loader's log once the plugin connects, which is the only
 	// destination when the file is off.
@@ -485,57 +567,6 @@ namespace {
 		static Router instance;
 		return &instance;
 	}
-
-	// libhv's own handler signature: the whole formatted line, newline included.
-	void forward_libhv(const int level, const char* buffer, const int length) {
-		if (buffer == nullptr || length <= 0) {
-			return;
-		}
-
-		std::string line(buffer, static_cast<size_t>(length));
-		while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
-			line.pop_back();
-		}
-		if (line.empty()) {
-			return;
-		}
-
-		switch (level) {
-		case LOG_LEVEL_VERBOSE:
-			PLOGV.printf("[hv] %s", line.c_str());
-			break;
-		case LOG_LEVEL_DEBUG:
-			PLOGD.printf("[hv] %s", line.c_str());
-			break;
-		case LOG_LEVEL_WARN:
-			PLOGW.printf("[hv] %s", line.c_str());
-			break;
-		case LOG_LEVEL_ERROR:
-		case LOG_LEVEL_FATAL:
-			PLOGE.printf("[hv] %s", line.c_str());
-			break;
-		default:
-			PLOGI.printf("[hv] %s", line.c_str());
-			break;
-		}
-	}
-
-	int libhv_level_for(const plog::Severity severity) {
-		switch (severity) {
-		case plog::verbose:
-			return LOG_LEVEL_VERBOSE;
-		case plog::debug:
-			return LOG_LEVEL_DEBUG;
-		case plog::info:
-			return LOG_LEVEL_INFO;
-		case plog::warning:
-			return LOG_LEVEL_WARN;
-		case plog::error:
-			return LOG_LEVEL_ERROR;
-		default:
-			return LOG_LEVEL_FATAL;
-		}
-	}
 }
 
 bool utils::has_console() {
@@ -547,22 +578,12 @@ std::string utils::executable_directory() {
 }
 
 void utils::bind_libhv_logging() {
-	// Replacing the handler also stops libhv writing its own libhv.YYYYMMDD.log: the file
-	// sink is the handler. That is the point - two files with different clocks and no
-	// shared ordering make a session unreadable. Idempotent, and safe to call again after
-	// anything that reinstates the file logger.
-	static std::atomic<bool> bound = false;
-	if (bound.exchange(true)) {
-		hlog_set_level(LOG_LEVEL_INFO);
-		return;
-	}
-
-	hlog_set_handler(forward_libhv);
-	hlog_set_level(LOG_LEVEL_INFO);
-
-	if (const auto* logger = plog::get(); logger != nullptr) {
-		hlog_set_level(libhv_level_for(logger->getMaxSeverity()));
-	}
+	// The handler lives in hv_log now: it strips libhv's own timestamp and level and
+	// re-emits the record through plog, so both logs read the same. Installing it is also
+	// what stops libhv writing its own libhv.YYYYMMDD.log - two files with different
+	// clocks and no shared ordering make a session unreadable. Idempotent, and safe to
+	// call again after anything that reinstates the file logger.
+	hv_log::install();
 }
 
 void utils::init_logging(const char* app_name, const bool allow_loader, const bool file_with_loader) {
@@ -621,6 +642,7 @@ void utils::init_logging(const char* app_name, const bool allow_loader, const bo
 
 	// Only reached once the sinks exist, so it lands in the right place.
 	if (chosen == host_mode::standalone) {
+		start_resize_watch();
 		note("utils::init_logging", L"Standalone host, console and file logging");
 		return;
 	}
@@ -643,6 +665,7 @@ void utils::flush_logging() {
 }
 
 void utils::shutdown_logging() {
+	resize_watch_alive = false;
 	log_bridge::stop();
 	file_sink()->close();
 }
@@ -654,11 +677,12 @@ void utils::bind_log_bridge() {
 }
 
 void utils::set_log_level(const plog::Severity severity) {
+	// libhv stays at verbose and plog is the only filter, so a record can never be cut
+	// off before the handler formats it.
 	auto* logger = plog::get();
 	if (logger != nullptr) {
 		logger->setMaxSeverity(severity);
 	}
-	hlog_set_level(libhv_level_for(severity));
 }
 
 void utils::sleep(const unsigned int ms) {

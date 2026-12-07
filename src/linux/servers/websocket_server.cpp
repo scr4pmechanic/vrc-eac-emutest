@@ -38,18 +38,14 @@ namespace {
 	std::mutex connection_mutex;
 	std::condition_variable connection_cv;
 
-	// The listener keeps a pointer to this for its whole life, so it cannot live on
-	// run_server's stack.
-	hssl_ctx_opt_t ssl_options{};
-
-	// ssl_options holds bare pointers and the generator reassigns cert_file/key_file, so
-	// these hold the strings the options actually point at.
-	std::string ssl_cert;
-	std::string ssl_key;
-
 	std::atomic<bool> has_active_connection = false;
 	std::atomic<bool> stopping = false;
 	std::atomic<uint32_t> connection_generation_counter = 0;
+
+	// What this listener is serving. WebSocketChannel carries no ssl member in this
+	// revision, so the transport is taken from the bind decision. A listener is
+	// exclusively one mode for its whole life, which makes it accurate per connection.
+	std::atomic<bool> serving_tls = false;
 
 	// VRChat raised the accepted anticheat heartbeat floor from ~167 ms (6 Hz) to
 	// 250 ms (4 Hz). Messages arriving faster than the floor are read as an
@@ -112,7 +108,8 @@ namespace {
 	}
 
 	void on_open(const WebSocketChannelPtr& channel, const HttpRequestPtr&) {
-		// No line here: the bootstrapper owns the connection message.
+		PLOGI.printf("Client connected over %s", serving_tls.load() ? "TLS" : "plaintext");
+
 		{
 			std::lock_guard lock(channels_mutex);
 			channels.push_back(channel);
@@ -263,22 +260,10 @@ void websocket_server::shutdown() {
 void websocket_server::run_server(int port) {
 	// Blocks until the pair is ready. A second caller waits here instead of returning on
 	// a latch that is set before the keygen has finished.
-	bootstrapper::ensure_certificate(bootstrapper::directory);
+	bootstrapper::ensure_certificate();
 
 	// tls on means TLS or nothing.
-	bool tls = false;
-	if (bootstrapper::tls_requested && !bootstrapper::cert_file.empty()
-		&& !bootstrapper::key_file.empty()) {
-		ssl_cert = bootstrapper::cert_file;
-		ssl_key = bootstrapper::key_file;
-
-		ssl_options.endpoint = HSSL_SERVER;
-		ssl_options.crt_file = ssl_cert.c_str();
-		ssl_options.key_file = ssl_key.c_str();
-		ssl_options.verify_peer = 0;
-		tls = true;
-	}
-
+	bool tls = bootstrapper::tls_requested && !bootstrapper::material.cert_pem.empty();
 	if (bootstrapper::tls_requested && !tls) {
 		PLOGF.printf("tls is on but no certificate is available");
 	}
@@ -309,18 +294,27 @@ void websocket_server::run_server(int port) {
 		server->setHost(host.c_str());
 		server->setThreadNum(4);
 
+		// A fresh context per attempt: the listener owns it and frees it with itself, so
+		// one shared across attempts would be freed twice.
+		hssl_ctx_t context = nullptr;
 		if (tls) {
-			if (server->newSslCtx(&ssl_options) == 0) {
-				server->https_port = port;
-				PLOGI.printf("Listening with TLS on %s:%d", host.c_str(), port);
-			} else {
+			context = static_cast<hssl_ctx_t>(tls::server_context(bootstrapper::material));
+			if (context == nullptr) {
 				PLOGF.printf("TLS context failed, listening in plaintext");
 				tls = false;
 				bootstrapper::publish_tls_state(bootstrapper::directory, false);
 			}
 		}
-		if (!tls) {
+
+		if (context != nullptr) {
+			server->setSslCtx(context);
+			server->https_port = port;
+			serving_tls = true;
+			PLOGI.printf("Listening with TLS on %s:%d", host.c_str(), port);
+		} else {
 			server->setPort(port);
+			serving_tls = false;
+			PLOGI.printf("Listening in plaintext on %s:%d", host.c_str(), port);
 		}
 
 		const int result = server->run();
