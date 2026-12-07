@@ -16,7 +16,7 @@
 
 #include "bootstrapper.h"
 #include "common/constants.h"
-#include "common/exception_handler.hpp"
+#include "common/sys/exception_handler.hpp"
 #include "common/utils.h"
 #include "forwarding/forwarder.h"
 #include "json.hpp"
@@ -27,8 +27,7 @@ namespace {
 	constexpr int SHUTDOWN_GRACE_STEPS = 50;
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 
-	// This side is the server, so it owns server.json. The win half owns client.json: a
-	// bind address and a dial address are different things.
+	// This side is the server, so it owns server.json; the win half owns client.json.
 	std::string config_path() {
 		const auto dir = utils::executable_directory();
 		return dir.empty() ? "server.json" : dir + "\\server.json";
@@ -63,8 +62,7 @@ namespace {
 			}
 		}
 
-		// A legacy `ip` was the dial address, so it becomes the bind and the first SAN
-		// name.
+		// A legacy `ip` was the dial address, so it becomes the bind and the first SAN name.
 		if (parsed.contains("ip") && parsed["ip"].is_string()) {
 			const auto ip = parsed["ip"].get<std::string>();
 			server["bind"] = ip;

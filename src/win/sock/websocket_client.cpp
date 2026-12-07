@@ -1,5 +1,5 @@
-// libhv's hlog.h and plog/Log.h both define LOGD/LOGI/... with different bodies. Only the
-// PLOG* forms are used, so the redefinition is harmless but warned on.
+// libhv's hlog.h and plog/Log.h both define LOGD/LOGI/... differently. Only the PLOG*
+// forms are used, so the redefinition is harmless but warned on.
 #pragma warning(push)
 #pragma warning(disable : 4005)
 
@@ -18,16 +18,14 @@
 #pragma warning(pop)
 
 namespace {
-	// libhv closes the moment now - last_pong_time exceeds this, with no tolerance, and it
-	// is also the ping cadence. At 15 s one late pong over the tunnel killed a healthy
-	// socket and churned the whole session.
+	// libhv closes the moment now - last_pong_time passes this, with no tolerance, and it is
+	// also the ping cadence.
 	constexpr int PING_INTERVAL_SECONDS = 60;
 
 	constexpr size_t MAX_PENDING_HANDLERS = 8192;
 
 	// The server generates its certificate before it binds, so the first connect can land
-	// inside that window. At 3 s the probe expired during startup and forced a pointless
-	// plaintext fallback on every launch.
+	// inside that window.
 	constexpr auto TLS_PROBE_TIMEOUT = std::chrono::seconds(10);
 	constexpr auto TLS_PROBE_STEP = std::chrono::milliseconds(50);
 }
@@ -89,8 +87,6 @@ void websocket_client::open_address(const std::string& url) {
 	client.open(url.c_str());
 }
 
-// A mismatch here means the two halves started out of step rather than the listener
-// lying, so retrying the other way costs one connect.
 void websocket_client::watch_tls_handshake() {
 	std::thread([this] {
 		const auto deadline = std::chrono::steady_clock::now() + TLS_PROBE_TIMEOUT;
@@ -120,7 +116,7 @@ void websocket_client::retry_plain() {
 		static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
 
 	// close(), not stop(): stop() joins the EventLoopThread and clears its hloop, and a
-	// following open() does not restart it, so the next send walks a null channel.
+	// following open() does not restart it.
 	tls = false;
 	client.close();
 	open_address(plain_address);
@@ -132,13 +128,10 @@ void websocket_client::run(std::string const& server_address, const int port, co
 	tls = use_tls;
 	allow_plaintext = use_tls;
 
-	// Started once; a fallback reopens the socket rather than starting a second drainer.
 	if (!worker_started.exchange(true)) {
 		std::thread([this] { worker_loop(); }).detach();
 	}
 
-	// live_connections is raised before on_connected() so nothing queues into a dead
-	// channel, and dropped only when the last socket is gone.
 	client.onopen = [this] {
 		live_connections.fetch_add(1);
 		PLOGD.printf("Connection established");
@@ -147,8 +140,8 @@ void websocket_client::run(std::string const& server_address, const int port, co
 		}
 	};
 	client.onclose = [this] {
-		// Decrement only if something is actually up: a refused connect delivers a close
-		// without an open, and counting that marked the transport down on every retry.
+		// Decrement only if something is up: a refused connect delivers a close with no
+		// open, and counting that marked the transport down on every retry.
 		int current = live_connections.load();
 		while (current > 0 && !live_connections.compare_exchange_weak(current, current - 1)) {
 		}
@@ -165,7 +158,6 @@ void websocket_client::run(std::string const& server_address, const int port, co
 			return;
 		}
 
-		// Flag only: the handshake reply drives the recreate.
 		anticheat_session_lost_on_disconnect();
 		PLOGD.printf("Connection closed");
 	};
@@ -173,14 +165,12 @@ void websocket_client::run(std::string const& server_address, const int port, co
 		handle_receive(msg);
 	};
 
-	// Keep the retry tight; the grace window on the far side absorbs the churn.
 	reconn_setting_t reconn;
 	reconn_setting_init(&reconn);
 	reconn.delay_policy = 0;
 	reconn.min_delay = 250;
 	client.setReconnect(&reconn);
 
-	// Both sides auto-pong, so this is only a deadline on the peer's reply.
 	client.setPingInterval(PING_INTERVAL_SECONDS);
 
 	open_address(tls.load() ? tls_address : plain_address);

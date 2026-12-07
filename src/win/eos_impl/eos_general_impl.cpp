@@ -30,7 +30,7 @@ namespace {
 	nullable_string last_product_name;
 	nullable_string last_product_version;
 
-	// EOS_LimitExceeded, and the two "ask again" codes, are absent from the local header.
+	// Absent from the local header.
 	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
 	constexpr EOS_EResult RESULT_ALREADY_PENDING = static_cast<EOS_EResult>(16);
 	constexpr EOS_EResult RESULT_OPERATION_PENDING = static_cast<EOS_EResult>(100);
@@ -38,8 +38,6 @@ namespace {
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 }
 
-// Every unimplemented export lands here. Naming the caller is the only way to know which
-// one the game wanted, since the export itself is anonymous.
 EOS_DECLARE_FUNC(void)
 dummy_func() {
 	const auto return_address = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -83,9 +81,6 @@ void replay_eos_initialize_if_needed() {
 		return;
 	}
 
-	// Re-initializing an initialized SDK returns EOS_AlreadyInitialized, which
-	// eos::initialize logs and ignores, so replaying covers a packet lost with the
-	// previous transport.
 	auto packet = std::make_shared<initialize_eos_packet>();
 	packet->api_version = api_version;
 	packet->product_name = product_name;
@@ -108,8 +103,7 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 		exit(1);
 	}
 
-	// The game reaches here long after the loader loaded its plugins, so this is the
-	// guaranteed retry for the log bridge.
+	// Reached long after the loader loaded its plugins, so this is the guaranteed retry.
 	utils::bind_log_bridge();
 
 	auto packet = std::make_shared<initialize_eos_packet>();
@@ -194,14 +188,14 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 		return eos_result::UnexpectedError;
 	}
 
-	// A null buffer means the id could not be parsed; that is not an empty id.
+	// A null buffer means the id could not be parsed, which is not an empty id.
 	if (response->result != EOS_Success || response->buffer == nullptr) {
 		*in_out_buffer_length = 0;
 		return response->result;
 	}
 
-	// The length field is in/out and always carries the size needed including the
-	// terminator, so a too-small buffer can be retried at the right size.
+	// The length field always carries the size needed including the terminator, so a
+	// too-small buffer can be retried at the right size.
 	const size_t needed = response->buffer.length();
 	const size_t required = needed + 1;
 
@@ -224,7 +218,6 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 
 EOS_DECLARE_FUNC(bool)
 DummyEOS_EResult_IsOperationComplete(const EOS_EResult result) {
-	// Used to answer true for everything, which reported a pending call as done. The
-	// emulator answers synchronously, so the pending family is the whole exception.
+	// The emulator answers synchronously, so the pending family is the whole exception.
 	return result != RESULT_ALREADY_PENDING && result != RESULT_OPERATION_PENDING;
 }

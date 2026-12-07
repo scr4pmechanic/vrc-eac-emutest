@@ -27,15 +27,14 @@ void emulator_client::connect(const int tcp_port) {
 	client.set_packet_handler(handler);
 
 	if (tls_available()) {
-		// withTLS() copies the options and forces the client endpoint. verify_peer stays
-		// 0 when no certificate was copied over, which keeps the connection encrypted.
+		// withTLS() copies the options and forces the client endpoint. verify_peer stays 0
+		// when no certificate was copied over, which keeps the connection encrypted.
 		ssl_options.endpoint = HSSL_CLIENT;
 		ssl_options.ca_file = verify_peer ? ca_file.c_str() : nullptr;
 		ssl_options.verify_peer = verify_peer ? 1 : 0;
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
-	// Plaintext is allowed exactly when TLS was not asked for.
 	client.run(address, tcp_port, tls_available());
 }
 
@@ -81,10 +80,8 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 		return nullptr;
 	}
 
-	// The full body is only interesting while tracing a specific call, and dump() was
-	// being paid for on every response regardless of level.
-	const auto* logger = plog::get();
-	if (logger != nullptr && logger->getMaxSeverity() >= plog::debug) {
+	// dump() is only paid for when the level would actually print it.
+	if (const auto* logger = plog::get(); logger != nullptr && logger->getMaxSeverity() >= plog::debug) {
 		PLOGD.printf("[HTTP] Response received: %s", json.dump().c_str());
 	}
 

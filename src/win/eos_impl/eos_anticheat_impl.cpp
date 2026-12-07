@@ -24,8 +24,6 @@
 #include "../handler/handlers/client_packet_handler.h"
 
 namespace {
-	// EOS_NotFound is the documented "no violation" answer; EOS_LimitExceeded the answer
-	// when an output buffer is too small.
 	constexpr EOS_EResult RESULT_NOT_FOUND = 12;
 	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
 
@@ -35,9 +33,9 @@ namespace {
 	EOS_ProductUserId last_begin_user_id = 0;
 	EOS_EAntiCheatClientMode last_begin_mode = 0;
 
-	// Separate from has_active_session: a relaunch starts with that false while the
-	// Linux side still holds the previous process's session. Survives EndSession so a
-	// drop still has parameters to replay.
+	// Separate from has_active_session: a relaunch starts with that false while the Linux
+	// side still holds the previous process's session. Survives EndSession so a drop still
+	// has parameters to replay.
 	std::atomic<bool> has_ever_begun = false;
 
 	std::atomic<EOS_NotificationId> next_message_to_server_id = 1;
@@ -52,9 +50,8 @@ namespace {
 	std::vector<integrity_violation_registration> integrity_registrations;
 	std::atomic<EOS_NotificationId> next_integrity_id = 1;
 
-	// The SDK types are not mirrored, so options are read as raw words: a differing
-	// member order leaves a length where the pointer belongs, and that faulted. memcpy
-	// so no offset has to be aligned.
+	// The SDK types are not mirrored, so options are read as raw words: a differing member
+	// order leaves a length where the pointer belongs. memcpy so nothing has to be aligned.
 	uint32_t word_at(const void* base, const size_t offset) {
 		uint32_t value = 0;
 		std::memcpy(&value, static_cast<const char*>(base) + offset, sizeof(value));
@@ -77,8 +74,9 @@ namespace {
 		const char* layout = "";
 	};
 
-	// Every shape keeps DataLengthBytes at or below OutBufferSizeBytes, which separates a
-	// real reading from a misaligned one.
+	// A length at or below the output size is what separates a real reading from a
+	// misaligned one. The first shape that fits wins; an over-long length is still kept so
+	// the caller can report LimitExceeded.
 	bool read_message_options(const void* options, message_view& view) {
 		if (options == nullptr) {
 			return false;
@@ -96,29 +94,22 @@ namespace {
 			{ 16, 8, 20, "data@16 len@8 out@20" },
 		};
 
-		// A plausible pointer plus a sane length wins outright. A plausible pointer with
-		// an over-long length is still kept, so the caller reports LimitExceeded.
 		const shape* fallback = nullptr;
 		for (const auto& candidate : SHAPES) {
 			const auto pointer = pointer_at(options, candidate.data);
-			if (pointer < MINIMUM_POINTER) {
+			const auto out = word_at(options, candidate.out);
+			if (pointer < MINIMUM_POINTER || out == 0) {
 				continue;
 			}
 
 			const auto length = word_at(options, candidate.length);
-			const auto out = word_at(options, candidate.out);
-			if (out == 0) {
-				continue;
-			}
-
+			view = { reinterpret_cast<const void*>(pointer), length, out, candidate.name };
 			if (length <= out) {
-				view = { reinterpret_cast<const void*>(pointer), length, out, candidate.name };
 				return true;
 			}
 
 			if (fallback == nullptr) {
 				fallback = &candidate;
-				view = { reinterpret_cast<const void*>(pointer), length, out, candidate.name };
 			}
 		}
 
@@ -126,7 +117,6 @@ namespace {
 			return true;
 		}
 
-		// No word is pointer-shaped; print all of them so the layout can be read off.
 		PLOGW.printf("Message options match no known shape: w4=0x%08x w8=0x%08x w16=0x%08x w20=0x%08x",
 			word_at(options, 4), word_at(options, 8), word_at(options, 16), word_at(options, 20));
 		return false;
@@ -153,8 +143,8 @@ namespace {
 		}
 		report_layout(view);
 
-		// A short buffer is EOS_LimitExceeded, not a parameter error: the caller retries
-		// at the size GetProtectMessageOutputLength reported.
+		// A short buffer is LimitExceeded, not a parameter error: the caller retries at the
+		// size GetProtectMessageOutputLength reported.
 		if (view.data_length > view.out_buffer_size) {
 			PLOGW.printf("%s buffer too small: %u > %u", label, view.data_length, view.out_buffer_size);
 			return RESULT_LIMIT_EXCEEDED;
@@ -264,7 +254,6 @@ DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient, const EOS_AntiCheatCli
 		has_active_session = false;
 	}
 
-	// has_ever_begun stays set so a reconnect still has parameters to replay.
 	return EOS_Success;
 }
 
@@ -287,10 +276,9 @@ DummyEOS_AntiCheatClient_ReceiveMessageFromServer(EOS_HAntiCheatClient, const EO
 	return EOS_Success;
 }
 
-// PollStatus is how the game asks whether a violation was recorded. As a void stub it
-// returned leftover EAX, so a healthy session was reported as unverifiable. Nothing feeds
-// a violation in yet, so the honest answer is always "none". The enum out-parameter is an
-// int (identical ABI).
+// As a void stub this returned leftover EAX, so a healthy session read as unverifiable.
+// Nothing feeds a violation in yet, so the honest answer is always "none". The enum
+// out-parameter is an int (identical ABI).
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_AntiCheatClient_PollStatus(EOS_HAntiCheatClient, const void*, int* out_violation_type, char* out_message) {
 	if (out_violation_type != nullptr) {
@@ -302,8 +290,7 @@ DummyEOS_AntiCheatClient_PollStatus(EOS_HAntiCheatClient, const void*, int* out_
 	return RESULT_NOT_FOUND;
 }
 
-// The real export takes an out-status pointer and returns EOS_EResult. Status 1 is
-// EOS_ACSR_Required, the answer VRChat needs.
+// Status 1 is EOS_ACSR_Required, the answer VRChat needs.
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_AntiCheatClient_GetSystemRequirementStatus(EOS_HAntiCheatClient, const void*, int* out_status) {
 	if (out_status != nullptr) {
@@ -321,8 +308,8 @@ DummyEOS_AntiCheatClient_RemoveNotifyMessageToServer(EOS_HAntiCheatClient, const
 
 EOS_DECLARE_FUNC(unsigned int)
 DummyEOS_AntiCheatClient_GetProtectMessageOutputLength(EOS_HAntiCheatClient, const void* options) {
-	// The export takes only (handle, options). The length is the field after ApiVersion -
-	// at 4 in the documented order, at 8 when the pointer comes first.
+	// The export takes only (handle, options). The length sits after ApiVersion: at 4 in
+	// the documented order, at 8 when the pointer comes first.
 	if (options == nullptr) {
 		return 0;
 	}
@@ -381,8 +368,8 @@ void recreate_anticheat_session() {
 
 	PLOGW.printf("Recreating AntiCheat session...");
 
-	// End first: the EAC backend dropped the socket with us, so both halves are stale and
-	// a bare Begin would leave them disagreeing about whether anything is running.
+	// End first: the backend dropped the socket with us, so both halves are stale and a
+	// bare Begin would leave them disagreeing about whether anything is running.
 	auto end_packet = std::make_shared<end_session_packet>();
 	end_packet->options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
 	send(end_packet);

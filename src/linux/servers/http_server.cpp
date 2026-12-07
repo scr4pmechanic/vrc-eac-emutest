@@ -16,90 +16,80 @@
 #include "../bootstrapper.h"
 
 namespace {
-	int bad_request(HttpResponse* resp, const char* reason) {
-		PLOGE.printf("Bad request: %s", reason);
-		// status_code is http_status, an enum; a bare 400 does not convert.
-		resp->status_code = static_cast<http_status>(400);
+	// status_code is http_status, an enum; a bare int does not convert.
+	int fail(HttpResponse* resp, const int status, const char* reason) {
+		PLOGE.printf("Request failed: %s", reason);
+		resp->status_code = static_cast<http_status>(status);
 		return resp->String(nlohmann::json({ { "status", "error" } }).dump());
 	}
 }
 
 void http_server::init() {
-	// Blocks until the pair is ready. A second caller waits here instead of returning on
-	// a latch that is set before the keygen has finished.
 	bootstrapper::ensure_certificate();
 
 	HttpService router;
 	router.POST("/task", [](HttpRequest* req, HttpResponse* resp) {
-		// Every one of these can throw, and a throw here kills the request handler
-		// thread with nothing logged. A malformed body must not take the worker out.
+		// A throw here kills the handler thread with nothing logged.
 		nlohmann::json json;
 		try {
 			json = nlohmann::json::parse(req->body);
 		} catch (const std::exception& e) {
-			return bad_request(resp, e.what());
+			return fail(resp, 400, e.what());
 		}
 
 		if (!json.is_object() || !json.contains("id") || !json["id"].is_number()) {
-			return bad_request(resp, "missing or non-numeric id");
+			return fail(resp, 400, "missing or non-numeric id");
 		}
 
-		const auto request_id = static_cast<unsigned char>(json["id"].get<int>());
-		auto request = session_factory::create_request(request_id);
+		auto request = session_factory::create_request(static_cast<unsigned char>(json["id"].get<int>()));
 		if (request == nullptr) {
-			return bad_request(resp, "invalid request id");
+			return fail(resp, 400, "invalid request id");
 		}
 
 		try {
 			request->deserialize(json);
 		} catch (const std::exception& e) {
-			return bad_request(resp, e.what());
+			return fail(resp, 400, e.what());
 		}
 
 		const auto handler = api_handler_registry::get_handler_by_id(request->get_id());
 		if (handler == nullptr) {
-			return bad_request(resp, "no handler for id");
+			return fail(resp, 400, "no handler for id");
 		}
 
 		try {
 			auto response = handler(request);
 			if (response == nullptr) {
-				resp->status_code = static_cast<http_status>(500);
-				return resp->String(nlohmann::json({ { "status", "error" } }).dump());
+				return fail(resp, 500, "handler returned nothing");
 			}
 
 			nlohmann::json output_json;
 			response->serialize(output_json);
 			return resp->String(output_json.dump());
 		} catch (const std::exception& e) {
-			PLOGE.printf("Handler threw: %s", e.what());
-			resp->status_code = static_cast<http_status>(500);
-			return resp->String(nlohmann::json({ { "status", "error" } }).dump());
+			return fail(resp, 500, e.what());
 		}
 	});
 
-	// /task carries the VRChat auth token, so this endpoint matters more than the
-	// anticheat socket does. tls on means TLS or nothing.
+	// /task carries the VRChat auth token, so tls on means TLS or nothing here.
 	bool tls = bootstrapper::tls_requested && !bootstrapper::material.cert_pem.empty();
 	if (bootstrapper::tls_requested && !tls) {
 		PLOGF.printf("HTTP task endpoint: no certificate is available");
 	}
 
+	// Published before the port is reachable, so the client never reads a mode this
+	// listener is not serving.
 	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
 
-	// One run() per attempt on a freshly constructed server. Reusing the object across
-	// run() calls re-listens on closed descriptors: stop() deletes the private data and
-	// leaves listenfd set, which is what crashed on the second and third call.
+	// One run() per attempt on a fresh server: stop() deletes the private data and leaves
+	// listenfd set, so a reused object re-listens on closed descriptors.
 	for (int attempt = 0; attempt < 2; ++attempt) {
 		hv::HttpServer server(&router);
 
-		// Without this the listener binds 0.0.0.0 and the token is readable from the
-		// network.
 		const auto host = bootstrapper::bind_address;
 		server.setHost(host.c_str());
 		server.setThreadNum(4);
 
-		// A fresh context per attempt: the listener owns it and frees it with itself.
 		hssl_ctx_t context = nullptr;
 		if (tls) {
 			context = static_cast<hssl_ctx_t>(tls::server_context(bootstrapper::material));
@@ -123,8 +113,8 @@ void http_server::init() {
 			return;
 		}
 
-		// A configured address can be absent at startup: a VPN or Tailscale interface is
-		// not up until its service is. Retry once on every interface, on a new server.
+		// A configured address can be absent at startup: a VPN interface is not up until
+		// its service is.
 		PLOGW.printf("HTTP bind to %s failed (%d), retrying on every interface", host.c_str(), result);
 		bootstrapper::bind_address = "0.0.0.0";
 	}

@@ -31,8 +31,8 @@ namespace {
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 	constexpr auto CLIENT_GRACE = std::chrono::seconds(10);
 
-	// A new client process handshakes milliseconds after the replay that already built
-	// the platform; rebuilding it is a full EOS re-create per launch.
+	// A new client process handshakes milliseconds after the replay that already built the
+	// platform; rebuilding it is a full EOS re-create per launch.
 	constexpr auto FRESH_CLIENT_WINDOW = std::chrono::seconds(3);
 
 	constexpr size_t SECRET_LENGTH = 32;
@@ -56,10 +56,6 @@ namespace {
 			secret.push_back(digits[byte & 0x0f]);
 		}
 		return secret;
-	}
-
-	std::string server_config_path(const std::string& directory) {
-		return directory + "\\server.json";
 	}
 
 	std::string tls_state_path(const std::string& directory) {
@@ -108,7 +104,7 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 
 	DeleteFileW(utils::to_wide(tls_state_path(directory)).c_str());
 
-	const auto path = server_config_path(directory);
+	const auto path = directory + "\\server.json";
 	const auto text = utils::read_file(path);
 
 	nlohmann::json config = nlohmann::json::object();
@@ -214,8 +210,8 @@ void bootstrapper::ensure_certificate() {
 	static std::mutex mutex;
 	static bool attempted = false;
 
-	// Held across the work: the mutex is what makes a second caller wait rather than
-	// read half-written material.
+	// Held across the work: the mutex is what makes a second caller wait rather than read
+	// half-written material.
 	std::lock_guard lock(mutex);
 	if (attempted) {
 		return;
@@ -253,8 +249,8 @@ void bootstrapper::teardown_eos() {
 		return;
 	}
 
-	// The platform was built for the connection that is still open, so rebuilding it
-	// would cost a full EOS re-create.
+	// The platform was built for the connection that is still open, so rebuilding it would
+	// cost a full EOS re-create.
 	if (connected_at.time_since_epoch().count() != 0
 		&& std::chrono::steady_clock::now() - connected_at < FRESH_CLIENT_WINDOW) {
 		PLOGD.printf("Platform is newer than the connection, keeping it");

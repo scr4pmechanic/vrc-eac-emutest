@@ -43,12 +43,12 @@ namespace {
 	std::atomic<bool> stopping = false;
 	std::atomic<uint32_t> connection_generation_counter = 0;
 
-	// WebSocketChannel carries no ssl member in this revision, so the transport comes
-	// from the bind decision. A listener is exclusively one mode for its whole life.
+	// WebSocketChannel carries no ssl member in this revision, so the transport comes from
+	// the bind decision. A listener is one mode for its whole life.
 	std::atomic<bool> serving_tls = false;
 
-	// VRChat raised the accepted heartbeat floor from ~167 ms to 250 ms and drops
-	// anything faster as "unusual client behavior", so a lone heartbeat is held.
+	// VRChat raised the accepted heartbeat floor from ~167 ms to 250 ms and drops anything
+	// faster as "unusual client behavior", so a lone heartbeat is held.
 	constexpr auto ANTICHEAT_MIN_INTERVAL = std::chrono::milliseconds(250);
 	constexpr size_t MAX_DEFERRED_ANTICHEAT = 64;
 
@@ -58,12 +58,11 @@ namespace {
 	// MelonLoader loads assemblies for ~40 s before the EOSSDK shim is even mapped.
 	constexpr auto FIRST_CONNECTION_WAIT = std::chrono::seconds(90);
 
-	// A killed instance can leave the port in TIME_WAIT.
 	constexpr int LISTEN_RETRY_COUNT = 30;
 	constexpr auto LISTEN_RETRY_DELAY = std::chrono::seconds(1);
 
-	// libhv closes the moment now - last_pong_time passes this, with no tolerance, and
-	// it is also the ping cadence. 15 s killed healthy connections over the tunnel.
+	// libhv closes the moment now - last_pong_time passes this, with no tolerance, and it is
+	// also the ping cadence.
 	constexpr int PING_INTERVAL_MS = 60000;
 
 	// Guarded by send_mutex.
@@ -106,8 +105,8 @@ namespace {
 		connection_generation_counter.fetch_add(1);
 		has_active_connection = true;
 
-		// The outage counts as quiet otherwise, and the first warning after a reconnect
-		// would report the entire disconnected span.
+		// The outage would otherwise count as quiet, and the first warning after a
+		// reconnect would report the whole disconnected span.
 		{
 			std::lock_guard lock(send_mutex);
 			pacing.reset();
@@ -214,8 +213,6 @@ void websocket_server::shutdown() {
 	// Set first so the launch loop knows a returned run() was intentional.
 	stopping = true;
 
-	// stop() joins the listener threads and releases the port; the join can block on a
-	// dead tunnel, which is why the console handler terminates from a separate thread.
 	if (server != nullptr) {
 		server->stop();
 	}
@@ -239,7 +236,6 @@ void websocket_server::shutdown() {
 }
 
 void websocket_server::run_server(int port) {
-	// Blocks until the pair is ready.
 	bootstrapper::ensure_certificate();
 
 	bool tls = bootstrapper::tls_requested && !bootstrapper::material.cert_pem.empty();
@@ -247,12 +243,8 @@ void websocket_server::run_server(int port) {
 		PLOGF.printf("tls is on but no certificate is available");
 	}
 
-	// Published before the port is reachable, so the client never reads a mode this
-	// listener is not serving.
 	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
 
-	// One run() per attempt on a freshly built server: reusing the object re-listens on
-	// closed descriptors, because stop() deletes privdata and leaves listenfd set.
 	for (int attempt = 0; attempt < 2 && !stopping.load(); ++attempt) {
 		hv::WebSocketService service;
 		service.ping_interval = PING_INTERVAL_MS;
@@ -262,7 +254,7 @@ void websocket_server::run_server(int port) {
 
 		server = std::make_shared<hv::WebSocketServer>(&service);
 
-		// setHost() with no argument binds 0.0.0.0, which put a loopback install on the
+		// setHost() with no argument binds 0.0.0.0, which puts a loopback install on the
 		// network.
 		const auto host = bootstrapper::bind_address;
 		server->setHost(host.c_str());
@@ -296,7 +288,7 @@ void websocket_server::run_server(int port) {
 		}
 
 		// A configured address can be absent at startup: a VPN interface is not up until
-		// its service is, and retrying the same missing address would never listen.
+		// its service is.
 		PLOGW.printf("Bind to %s failed (%d), retrying on every interface", host.c_str(), result);
 		bootstrapper::bind_address = "0.0.0.0";
 	}
@@ -363,9 +355,8 @@ void websocket_server::tick() {
 }
 
 void websocket_server::performSend() {
-	// Checked before the snapshot: most ticks have nothing to send and the copy was being
-	// paid for anyway. It cannot nest send -> channels, because on_close holds channels
-	// across send.
+	// Checked before the snapshot so an idle tick does not copy the channel list. Cannot
+	// nest send -> channels: on_close holds channels across send.
 	{
 		std::lock_guard lock(send_mutex);
 		if (send_queued_packets.empty()) {
@@ -391,12 +382,11 @@ void websocket_server::performSend() {
 	std::vector<std::shared_ptr<packet>> requeued_packets;
 	bool transport_down = false;
 
-	// Per-id counts for the single summary line at the end.
 	std::array<int, 256> sent_counts{};
 
-	// Count first. EAC does not emit at 4 Hz: its handshake lands as one burst, and a
-	// burst has to go out whole or the peer sees a hole in the sequence. Only a lone
-	// trailing message is a heartbeat, which is what the floor is about.
+	// EAC does not emit at 4 Hz: its handshake lands as one burst, and a burst has to go
+	// out whole or the peer sees a hole in the sequence. Only a lone trailing message is a
+	// heartbeat, which is what the floor is about.
 	size_t pending_anticheat = 0;
 	for (const auto& queued : send_queued_packets) {
 		if (is_anticheat(queued)) {
@@ -406,7 +396,6 @@ void websocket_server::performSend() {
 	const bool flush_burst = pending_anticheat > 1;
 
 	for (const auto& queued : send_queued_packets) {
-		// Nothing behind a failed send can go out either, so park the rest untouched.
 		if (transport_down) {
 			requeued_packets.push_back(queued);
 			continue;
@@ -429,8 +418,8 @@ void websocket_server::performSend() {
 		buffer.free();
 
 		if (delivered == 0 && !channels_snapshot.empty()) {
-			// The channel died between the snapshot and this send; losing an anticheat
-			// message here is a hole in the challenge sequence.
+			// The channel died between the snapshot and this send; a lost anticheat message
+			// is a hole in the challenge sequence.
 			transport_down = true;
 			requeued_packets.push_back(queued);
 			continue;
@@ -451,8 +440,7 @@ void websocket_server::performSend() {
 		deferred_packets.erase(deferred_packets.begin(), deferred_packets.begin() + dropped);
 	}
 
-	// Building the detail string on every tick is waste at the default level.
-	if (!sent_counts.empty() && verbose_enabled()) {
+	if (verbose_enabled()) {
 		std::string detail;
 		for (size_t id = 0; id < sent_counts.size(); ++id) {
 			if (sent_counts[id] > 0) {
@@ -468,8 +456,7 @@ void websocket_server::performSend() {
 		PLOGV.printf("Sent%s", detail.c_str());
 	}
 
-	// Held and unsent packets keep their order and go out on the tick that opens the
-	// next window. send_packet() cannot mutate the queue while send_mutex is held.
+	// Held packets keep their order and go out on the tick that opens the next window.
 	send_queued_packets.clear();
 	send_queued_packets.insert(send_queued_packets.end(), requeued_packets.begin(), requeued_packets.end());
 	send_queued_packets.insert(send_queued_packets.end(), deferred_packets.begin(), deferred_packets.end());
@@ -483,7 +470,6 @@ void websocket_server::performReceive() {
 		pending_packets.swap(receive_queued_packets);
 	}
 
-	// One lock for the whole batch rather than one per packet.
 	if (std::any_of(pending_packets.begin(), pending_packets.end(), is_anticheat)) {
 		std::lock_guard lock(send_mutex);
 		pacing.note_activity();
@@ -495,8 +481,8 @@ void websocket_server::performReceive() {
 			continue;
 		}
 
-		// Runs on the bootstrapper tick thread, which also drives EOS_Platform_Tick; an
-		// escaping exception stops the whole loop and ends in an anticheat timeout.
+		// Runs on the tick thread, which also drives EOS_Platform_Tick; an escaping
+		// exception stops the whole loop and ends in an anticheat timeout.
 		try {
 			handler(queued);
 		} catch (const std::exception& e) {

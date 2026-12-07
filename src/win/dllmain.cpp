@@ -3,7 +3,7 @@
 #include <plog/Log.h>
 
 #include "common/constants.h"
-#include "common/exception_handler.hpp"
+#include "common/sys/exception_handler.hpp"
 #include "common/utils.h"
 #include "emulator_client.h"
 #include "json.hpp"
@@ -13,10 +13,8 @@ namespace {
 	void init() {
 		exception_handler::init();
 
-		// Chooses the destination from the host. With MelonLoader installed this must not
-		// allocate a window, so nothing here may call AllocConsole on its own. The file is
-		// left off in that case: the plugin is the destination, and Latest.log already
-		// holds the session.
+		// With MelonLoader installed this must not allocate a window; the plugin is the
+		// destination and the file is left off.
 		win_logging::init("EOSSDK-Win64-Shipping");
 
 		PLOGI.printf("EOSSDK loaded, logging installed");
