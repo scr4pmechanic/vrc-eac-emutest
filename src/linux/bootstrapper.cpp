@@ -188,23 +188,26 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 	// process, so nothing has to be copied between machines and no file can go stale.
 	rotate_secret();
 
+	// The single TLS switch. An old require_tls is folded in once and then dropped, so
+	// there is exactly one key to reason about from here on.
+	const bool legacy_require = config.contains("require_tls") && config["require_tls"].is_boolean()
+		&& config["require_tls"].get<bool>();
+
 	if (!config.contains("tls") || !config["tls"].is_boolean()) {
-		config["tls"] = false;
+		config["tls"] = legacy_require;
 		dirty = true;
 	}
 	bootstrapper::tls_requested = config["tls"].get<bool>();
 
-	if (!config.contains("require_tls") || !config["require_tls"].is_boolean()) {
-		config["require_tls"] = false;
-		dirty = true;
-	}
-	bootstrapper::require_tls = config["require_tls"].get<bool>();
-
-	// Requiring TLS without asking for it is a contradiction, so the request wins.
-	if (bootstrapper::require_tls && !bootstrapper::tls_requested) {
-		PLOGW.printf("require_tls is on but tls is off, turning tls on");
+	if (legacy_require && !bootstrapper::tls_requested) {
+		PLOGW.printf("require_tls is set but tls is off, turning tls on");
 		bootstrapper::tls_requested = true;
 		config["tls"] = true;
+		dirty = true;
+	}
+
+	if (config.contains("require_tls")) {
+		config.erase("require_tls");
 		dirty = true;
 	}
 
@@ -214,12 +217,12 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 	}
 	bootstrapper::strict_hook = config["strict_hook"].get<bool>();
 
+	// An existing pair is adopted as is. When there is none the paths are left empty on
+	// purpose: the listener generates the pair and fills them in. Clearing them here on
+	// a miss was what made a fresh install serve plaintext with tls=1.
 	std::string existing;
-	const bool have_pair = bootstrapper::tls_requested &&
-		tls::certificate_available(directory, existing) &&
-		utils::read_file(tls::key_path(directory)).has_value();
-
-	if (have_pair) {
+	if (bootstrapper::tls_requested && tls::certificate_available(directory, existing)
+		&& utils::read_file(tls::key_path(directory)).has_value()) {
 		bootstrapper::cert_file = existing;
 		bootstrapper::key_file = tls::key_path(directory);
 	} else {
@@ -227,11 +230,11 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 		bootstrapper::key_file.clear();
 	}
 
-	// Only written when the answer is already known. With TLS on and no pair the listener
-	// generates one first, and only it knows whether that worked.
+	// Published now only when the answer is already known. With tls on and no pair the
+	// listener publishes the truth once it has one.
 	if (!bootstrapper::tls_requested) {
 		publish_tls_state(directory, false);
-	} else if (have_pair) {
+	} else if (!bootstrapper::cert_file.empty()) {
 		publish_tls_state(directory, true);
 	}
 
@@ -241,40 +244,27 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 		}
 	}
 
-	PLOGI.printf("Server identity ready: bind=%s names=%zu tls=%d require_tls=%d strict=%d",
+	PLOGI.printf("Server identity ready: bind=%s names=%zu tls=%d strict=%d",
 		bootstrapper::bind_address.c_str(),
 		bootstrapper::cert_names.size(),
 		bootstrapper::tls_requested ? 1 : 0,
-		bootstrapper::require_tls ? 1 : 0,
 		bootstrapper::strict_hook ? 1 : 0);
 }
 
 void bootstrapper::ensure_certificate(const std::string& directory) {
 	static std::mutex mutex;
-	static bool done = false;
+	static bool attempted = false;
 
+	// Held across the work. The latch is set here and not earlier because the mutex is
+	// what makes a second caller wait rather than read half-written paths.
 	std::lock_guard lock(mutex);
-	if (done) {
+	if (attempted) {
 		return;
 	}
-	done = true;
+	attempted = true;
 
 	if (!bootstrapper::tls_requested) {
-		PLOGI.printf("TLS is off in server.json, the transport will run in plaintext");
-		return;
-	}
-
-	if (!tls::openssl_available()) {
-		if (bootstrapper::require_tls) {
-			PLOGF.printf("TLS is required but the OpenSSL runtime is not present");
-			PLOGF.printf("Put libssl-4-x64.dll and libcrypto-4-x64.dll next to version.dll, or turn require_tls off");
-		} else {
-			PLOGW.printf("The OpenSSL runtime is not present, the transport will run in plaintext");
-			PLOGW.printf("Put libssl-4-x64.dll and libcrypto-4-x64.dll next to version.dll to use TLS");
-		}
-		bootstrapper::cert_file.clear();
-		bootstrapper::key_file.clear();
-		publish_tls_state(directory, false);
+		PLOGI.printf("tls is off in server.json, the transport will run in plaintext");
 		return;
 	}
 
@@ -289,11 +279,7 @@ void bootstrapper::ensure_certificate(const std::string& directory) {
 	hosts.push_back("127.0.0.1");
 
 	if (!tls::ensure_certificate(directory, hosts, bootstrapper::cert_file, bootstrapper::key_file)) {
-		if (bootstrapper::require_tls) {
-			PLOGF.printf("TLS is required but the certificate could not be produced");
-		} else {
-			PLOGW.printf("TLS is unavailable, the transport will run in plaintext");
-		}
+		PLOGF.printf("The certificate could not be produced");
 		bootstrapper::cert_file.clear();
 		bootstrapper::key_file.clear();
 		publish_tls_state(directory, false);
@@ -390,8 +376,12 @@ void bootstrapper::emulator_loop() {
 }
 
 bool bootstrapper::hook_winmain() {
-	if (MH_Initialize() != MH_OK) {
-		PLOGF.printf("MH_Initialize failed");
+	// A second EOS_Initialize reaches here again, and MH_Initialize then reports
+	// ALREADY_INITIALIZED. Treating that as failure logged "No takeover" on every
+	// repeat call.
+	const auto init = MH_Initialize();
+	if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
+		PLOGF.printf("MH_Initialize failed: %d", static_cast<int>(init));
 		return false;
 	}
 

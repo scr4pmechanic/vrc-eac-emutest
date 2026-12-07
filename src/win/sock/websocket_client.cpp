@@ -31,9 +31,11 @@ namespace {
 	// queue for the rest of the run.
 	constexpr size_t MAX_PENDING_HANDLERS = 8192;
 
-	// A TLS listener answers well inside this on loopback; the same value is used for the
-	// probe step so a dead TLS path is not sat on for a whole reconnect cycle.
-	constexpr auto TLS_PROBE_TIMEOUT = std::chrono::seconds(3);
+	// A TLS listener answers well inside this once it is up, but it is not up immediately:
+	// the server generates its RSA certificate before it binds, which costs a few hundred
+	// milliseconds, and the first connect can land inside that window. At 3 s the probe
+	// expired during startup and forced a pointless plaintext fallback on every launch.
+	constexpr auto TLS_PROBE_TIMEOUT = std::chrono::seconds(10);
 	constexpr auto TLS_PROBE_STEP = std::chrono::milliseconds(50);
 }
 
@@ -143,19 +145,21 @@ void websocket_client::retry_plain() {
 	PLOGW.printf("No TLS connection after %lld ms, retrying in plaintext",
 		static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
 
-	// close(), not stop(): stop() joins the IO loop and sets worker_stopping, so the
-	// packet worker would exit here and nothing would ever dispatch again.
+	// close(), not stop(). stop() stops and joins the EventLoopThread and clears its
+	// hloop, and open() afterwards does not start it again: there is no "EventLoopThread
+	// started" line for the retry, and the client is left holding a dead loop and a stale
+	// channel. The next send walks the null channel and faults. close() only drops the
+	// socket and leaves the loop running, so the reopen below has something to run on.
 	tls = false;
-	client.stop();
+	client.close();
 	open_address(plain_address);
 }
 
-void websocket_client::run(std::string const& server_address, int port, const bool use_tls,
-	const bool allow_plaintext) {
+void websocket_client::run(std::string const& server_address, int port, const bool use_tls) {
 	tls_address = std::format("wss://{}:{}/", server_address, port);
 	plain_address = std::format("ws://{}:{}/", server_address, port);
 	tls = use_tls;
-	this->allow_plaintext = allow_plaintext;
+	allow_plaintext = use_tls;
 
 	// Started once. A fallback re-opens the socket, it does not start a second drainer.
 	if (!worker_started.exchange(true)) {

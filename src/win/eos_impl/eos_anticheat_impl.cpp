@@ -1,6 +1,8 @@
 #include "eos_anticheat_impl.h"
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -53,6 +55,108 @@ namespace {
 	std::mutex integrity_mutex;
 	std::vector<integrity_violation_registration> integrity_registrations;
 	std::atomic<EOS_NotificationId> next_integrity_id = 1;
+
+	// ProtectMessage and UnprotectMessage take { ApiVersion, Data, DataLengthBytes,
+	// OutBufferSizeBytes }. The SDK types are not mirrored here, so the offsets are read
+	// as raw words rather than declared as a struct: a member order that differs by build
+	// leaves a length where the pointer belongs, and that read faulted at an address of a
+	// few hundred. memcpy is used so no offset has to be aligned or asserted.
+	uint32_t word_at(const void* base, const size_t offset) {
+		uint32_t value = 0;
+		std::memcpy(&value, static_cast<const char*>(base) + offset, sizeof(value));
+		return value;
+	}
+
+	uintptr_t pointer_at(const void* base, const size_t offset) {
+		uintptr_t value = 0;
+		std::memcpy(&value, static_cast<const char*>(base) + offset, sizeof(value));
+		return value;
+	}
+
+	// Anything below the first 64 KiB page cannot be a mapped address on either the
+	// Windows or the Wine side.
+	constexpr uintptr_t MINIMUM_POINTER = 0x10000;
+
+	struct message_view {
+		const void* data = nullptr;
+		uint32_t data_length = 0;
+		uint32_t out_buffer_size = 0;
+		const char* layout = "";
+	};
+
+	// Every shape keeps DataLengthBytes at or below OutBufferSizeBytes, which is what
+	// separates a real reading from a misaligned one. The first shape is the documented
+	// order; the others only win when the pointer at its offset is not pointer-shaped.
+	bool read_message_options(const void* options, message_view& view) {
+		if (options == nullptr) {
+			return false;
+		}
+
+		struct shape {
+			size_t data;
+			size_t length;
+			size_t out;
+			const char* name;
+		};
+		static constexpr shape SHAPES[] = {
+			{ 8, 16, 20, "data@8 len@16 out@20" },
+			{ 8, 4, 16, "data@8 len@4 out@16" },
+			{ 16, 8, 20, "data@16 len@8 out@20" },
+		};
+
+		// A plausible pointer plus a sane length wins outright. A plausible pointer with
+		// an over-long length is still kept, so the caller can report LimitExceeded
+		// instead of silently reinterpreting the struct.
+		const shape* fallback = nullptr;
+		for (const auto& candidate : SHAPES) {
+			const auto pointer = pointer_at(options, candidate.data);
+			if (pointer < MINIMUM_POINTER) {
+				continue;
+			}
+
+			const auto length = word_at(options, candidate.length);
+			const auto out = word_at(options, candidate.out);
+
+			if (out == 0) {
+				continue;
+			}
+
+			if (length <= out) {
+				view.data = reinterpret_cast<const void*>(pointer);
+				view.data_length = length;
+				view.out_buffer_size = out;
+				view.layout = candidate.name;
+				return true;
+			}
+
+			if (fallback == nullptr) {
+				fallback = &candidate;
+				view.data = reinterpret_cast<const void*>(pointer);
+				view.data_length = length;
+				view.out_buffer_size = out;
+				view.layout = candidate.name;
+			}
+		}
+
+		if (fallback != nullptr) {
+			return true;
+		}
+
+		// No word is pointer-shaped. Print all of them so the real layout can be read off
+		// the log instead of guessed at again.
+		PLOGW.printf("Message options match no known shape: w4=0x%08x w8=0x%08x w16=0x%08x w20=0x%08x",
+			word_at(options, 4), word_at(options, 8), word_at(options, 16), word_at(options, 20));
+		return false;
+	}
+
+	// One line per launch, and only when the shape is not the documented one.
+	void report_layout(const message_view& view) {
+		static std::atomic<bool> reported = false;
+		if (std::strcmp(view.layout, "data@8 len@16 out@20") == 0 || reported.exchange(true)) {
+			return;
+		}
+		PLOGW.printf("Message options use the %s layout; make it the only one", view.layout);
+	}
 
 	void send(const std::shared_ptr<packet>& packet) {
 		if (auto* instance = emulator_client::get_instance()) {
@@ -221,61 +325,78 @@ DummyEOS_AntiCheatClient_RemoveNotifyMessageToServer(EOS_HAntiCheatClient, EOS_N
 EOS_DECLARE_FUNC(unsigned int)
 DummyEOS_AntiCheatClient_GetProtectMessageOutputLength(EOS_HAntiCheatClient, const void* options) {
 	// The export takes only (handle, options); the old third parameter was read out of a
-	// register that does not carry it, so the fallback length was junk. options is
-	// EOS_AntiCheatClient_GetProtectMessageOutputLengthOptions
-	// { ApiVersion, DataLengthBytes } - the length is the second field.
-	struct length_options { int api_version; unsigned int data_length_bytes; };
-	const auto* typed = static_cast<const length_options*>(options);
-	const unsigned int length = typed != nullptr ? typed->data_length_bytes : 0;
+	// register that does not carry it, so the fallback length was junk. The length is the
+	// field after ApiVersion - at 4 in the documented order, at 8 when the pointer comes
+	// first.
+	if (options == nullptr) {
+		return 0;
+	}
+
+	constexpr uint32_t MAXIMUM_MESSAGE = 16u * 1024 * 1024;
+
+	unsigned int length = word_at(options, 4);
+	if (length == 0 || length > MAXIMUM_MESSAGE) {
+		const auto alternative = word_at(options, 8);
+		if (alternative != 0 && alternative <= MAXIMUM_MESSAGE) {
+			length = alternative;
+		}
+	}
+
 	PLOGV.printf("GetProtectMessageOutputLength -> %u", length);
 	return length;
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_AntiCheatClient_ProtectMessage(EOS_HAntiCheatClient, const void* options, void* out_buffer, unsigned int* out_bytes_written) {
-	// options is EOS_AntiCheatClient_ProtectMessageOptions
-	// { ApiVersion, Data, DataLengthBytes, OutBufferSizeBytes }.
-	struct protect_options { int api_version; const void* data; unsigned int data_length_bytes; unsigned int out_buffer_size_bytes; };
-	const auto* typed = static_cast<const protect_options*>(options);
-	if (typed == nullptr || typed->data == nullptr || out_buffer == nullptr || out_bytes_written == nullptr) {
+	if (out_buffer == nullptr || out_bytes_written == nullptr) {
 		return eos_result::InvalidParameters;
 	}
 
+	message_view view;
+	if (!read_message_options(options, view) || view.data == nullptr) {
+		return eos_result::InvalidParameters;
+	}
+	report_layout(view);
+
 	// A short output buffer is EOS_LimitExceeded, not a parameter error: the caller is
 	// expected to retry at the size GetProtectMessageOutputLength reported.
-	if (typed->data_length_bytes > typed->out_buffer_size_bytes) {
-		PLOGW.printf("ProtectMessage buffer too small: %u > %u",
-			typed->data_length_bytes, typed->out_buffer_size_bytes);
+	if (view.data_length > view.out_buffer_size) {
+		PLOGW.printf("ProtectMessage buffer too small: %u > %u", view.data_length, view.out_buffer_size);
 		return RESULT_LIMIT_EXCEEDED;
 	}
 
 	// Passthrough: the protection layer is not emulated, so the payload is copied
 	// verbatim and the written length matches the input.
-	std::memcpy(out_buffer, typed->data, typed->data_length_bytes);
-	*out_bytes_written = typed->data_length_bytes;
-	PLOGV.printf("ProtectMessage passthrough: %u byte(s)", typed->data_length_bytes);
+	if (view.data_length > 0) {
+		std::memcpy(out_buffer, view.data, view.data_length);
+	}
+	*out_bytes_written = view.data_length;
+	PLOGV.printf("ProtectMessage passthrough: %u byte(s)", view.data_length);
 	return EOS_Success;
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_AntiCheatClient_UnprotectMessage(EOS_HAntiCheatClient, const void* options, void* out_buffer, unsigned int* out_bytes_written) {
-	// options is EOS_AntiCheatClient_UnprotectMessageOptions
-	// { ApiVersion, Data, DataLengthBytes, OutBufferSizeBytes }.
-	struct unprotect_options { int api_version; const void* data; unsigned int data_length_bytes; unsigned int out_buffer_size_bytes; };
-	const auto* typed = static_cast<const unprotect_options*>(options);
-	if (typed == nullptr || typed->data == nullptr || out_buffer == nullptr || out_bytes_written == nullptr) {
+	if (out_buffer == nullptr || out_bytes_written == nullptr) {
 		return eos_result::InvalidParameters;
 	}
 
-	if (typed->data_length_bytes > typed->out_buffer_size_bytes) {
-		PLOGW.printf("UnprotectMessage buffer too small: %u > %u",
-			typed->data_length_bytes, typed->out_buffer_size_bytes);
+	message_view view;
+	if (!read_message_options(options, view) || view.data == nullptr) {
+		return eos_result::InvalidParameters;
+	}
+	report_layout(view);
+
+	if (view.data_length > view.out_buffer_size) {
+		PLOGW.printf("UnprotectMessage buffer too small: %u > %u", view.data_length, view.out_buffer_size);
 		return RESULT_LIMIT_EXCEEDED;
 	}
 
-	std::memcpy(out_buffer, typed->data, typed->data_length_bytes);
-	*out_bytes_written = typed->data_length_bytes;
-	PLOGV.printf("UnprotectMessage passthrough: %u byte(s)", typed->data_length_bytes);
+	if (view.data_length > 0) {
+		std::memcpy(out_buffer, view.data, view.data_length);
+	}
+	*out_bytes_written = view.data_length;
+	PLOGV.printf("UnprotectMessage passthrough: %u byte(s)", view.data_length);
 	return EOS_Success;
 }
 

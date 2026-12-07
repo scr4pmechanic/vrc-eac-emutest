@@ -123,9 +123,14 @@ namespace {
 			server["bind"] = ip;
 			server["names"] = nlohmann::json::array({ ip });
 		}
-		if (parsed.contains("tls") && parsed["tls"].is_boolean()) {
-			server["tls"] = parsed["tls"];
-		}
+
+		// tls is the only switch now. An old require_tls folds into it: either one being
+		// set means the transport is TLS-only.
+		const bool legacy_require = parsed.contains("require_tls") && parsed["require_tls"].is_boolean()
+			&& parsed["require_tls"].get<bool>();
+		const bool tls = legacy_require
+			|| (parsed.contains("tls") && parsed["tls"].is_boolean() && parsed["tls"].get<bool>());
+		server["tls"] = tls;
 
 		if (utils::write_file(config_path(), server.dump(4))) {
 			PLOGI.printf("Migrated config.json to server.json");
@@ -216,7 +221,6 @@ namespace {
 		json["tcp"] = 7777;
 		json["http"] = 7778;
 		json["tls"] = false;
-		json["require_tls"] = false;
 		json["strict_hook"] = true;
 		json["terminate_stale"] = true;
 		json["logger"] = "info";
@@ -228,8 +232,7 @@ namespace {
 
 		PLOGI.printf("Wrote a starter config to %s, using it for this launch", path.c_str());
 		PLOGW.printf("bind=0.0.0.0 serves every interface; set 127.0.0.1 to restrict it to this host");
-		PLOGW.printf("if tls is on, list the address the client dials in names, or its certificate will not match");
-		PLOGW.printf("require_tls refuses to serve plaintext when the OpenSSL runtime is missing");
+		PLOGW.printf("tls on means TLS only; list the address the client dials in names, or its certificate will not match");
 	}
 
 	bool read_switch(const nlohmann::json& config, const char* key, const bool fallback) {

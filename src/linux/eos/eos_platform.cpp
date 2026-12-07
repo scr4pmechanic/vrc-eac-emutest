@@ -1,5 +1,6 @@
 #include "eos_platform.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
@@ -12,6 +13,10 @@ namespace {
 	std::mutex platform_mutex;
 	std::condition_variable platform_created_cv;
 	EOS_HPlatform hPlatform = NULL;
+
+	// The anticheat getter is polled from the game's own thread during startup. One
+	// warning is enough; a line per poll would bury the log.
+	std::atomic<bool> anticheat_before_platform_warned = false;
 
 	EOS_HPlatform current_platform() {
 		std::lock_guard lock(platform_mutex);
@@ -140,7 +145,9 @@ EOS_HAntiCheatClient eos_platform::get_anticheat_client_interface() {
 
 	const auto platform = current_platform();
 	if (platform == NULL) {
-		PLOGD.printf("EOS_Platform_GetAntiCheatClientInterface requested before platform creation");
+		if (!anticheat_before_platform_warned.exchange(true)) {
+			PLOGW.printf("EOS_Platform_GetAntiCheatClientInterface requested before platform creation");
+		}
 		return 0;
 	}
 

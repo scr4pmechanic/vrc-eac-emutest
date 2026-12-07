@@ -25,16 +25,19 @@ class emulator_client {
 
 	std::string ca_file;
 	hssl_ctx_opt_t ssl_options{};
+
+	// One switch, fixed at construction. tls_enabled is the request, and the client's
+	// own state decides whether plaintext is still allowed: it is not, because tls on
+	// means TLS or nothing.
 	bool tls_enabled = false;
 	bool verify_peer = false;
-	bool allow_plaintext = true;
 
 	websocket_client client;
 	std::shared_ptr<packet_sender> sender;
 
 public:
 	emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
-		bool use_tls, bool verify, bool allow_plaintext);
+		bool use_tls, bool verify);
 
 	void connect(int tcp_port);
 
@@ -64,8 +67,8 @@ public:
 		return tls_enabled;
 	}
 
-	// Whether the transport is on TLS right now. Follows the client, because a failed
-	// handshake falls back to plaintext and the HTTP endpoint has to follow it there.
+	// Whether the transport is on TLS right now. Follows the client, so the HTTP endpoint
+	// follows it too.
 	bool use_tls() const {
 		return client.is_tls();
 	}

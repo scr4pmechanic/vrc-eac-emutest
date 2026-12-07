@@ -17,9 +17,12 @@
 #include "common/crypto/sha256.h"
 #include "common/utils.h"
 
-// libhv only defines this when it was built against OpenSSL. Everything below is
-// compiled out otherwise and the callers degrade to plaintext.
-#if defined(WITH_OPENSSL) && WITH_OPENSSL
+// TLS is the only transport, so a build without OpenSSL is a configure mistake rather
+// than a supported configuration. The configure step already refuses to run without it;
+// this catches a stale build tree.
+#if !defined(WITH_OPENSSL) || !WITH_OPENSSL
+#error "OpenSSL is required: configure with OpenSSL installed, then delete the build directory"
+#endif
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -32,14 +35,6 @@ namespace {
 	constexpr const char* KEY_NAME = "eac-emu-key.pem";
 	constexpr const char* SIG_NAME = "eac-emu-cert.sig";
 	constexpr long VALIDITY_SECONDS = 60L * 60 * 24 * 3650;
-
-	// Each row is a library pair to try, newest first. A plain array rather than a
-	// braced list of initializer_lists: a range-for over the latter does not deduce.
-	constexpr const char* LIBRARY_PAIRS[][2] = {
-		{ "libssl-4-x64.dll", "libcrypto-4-x64.dll" },
-		{ "libssl-3-x64.dll", "libcrypto-3-x64.dll" },
-		{ "libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll" },
-	};
 
 	// Fingerprint of the name set, so a changed bind address invalidates the old cert
 	// instead of producing a hostname mismatch nobody can explain.
@@ -84,9 +79,9 @@ namespace {
 		return san;
 	}
 
-	bool write_pem(const std::string& path, const bool private_key, void* object) {
+	bool write_pem_cstr(const char* path, const bool private_key, void* object) {
 		FILE* file = nullptr;
-		if (fopen_s(&file, path.c_str(), "wb") != 0 || file == nullptr) {
+		if (path == nullptr || fopen_s(&file, path, "wb") != 0 || file == nullptr) {
 			return false;
 		}
 
@@ -115,40 +110,176 @@ namespace {
 			return false;
 		}
 
-		const bool fresh = X509_cmp_current_time(X509_get0_notAfter(cert)) > 0;
+		const ASN1_TIME* expiry = X509_get0_notAfter(cert);
+		const bool fresh = expiry != nullptr && X509_cmp_current_time(expiry) > 0;
 		X509_free(cert);
 		return fresh;
 	}
-}
 
-bool tls::openssl_available() {
-	// Asked on every launch by several callers, and LoadLibrary is not free, so the
-	// answer is latched. Both halves of the library are needed before any symbol here is
-	// safe to reach.
-	static const bool available = [] {
-		// The module directory first: the bare name only finds them if the app directory
-		// happens to be on the search path, and that is exactly the assumption that made
-		// this silently report "not present" while the DLLs sat in the build folder.
-		const auto directory = utils::executable_directory();
+	// Stage numbers for the guard below. A fault or a plain failure is reported with the
+	// step it happened on, so an OpenSSL-side crash names itself instead of just ending
+	// the process with nothing in the log.
+	enum generation_stage : int {
+		stage_ok = 0,
+		stage_key_context = 1,
+		stage_keygen_init = 2,
+		stage_keygen_bits = 3,
+		stage_keygen = 4,
+		stage_cert_new = 5,
+		stage_cert_fields = 6,
+		stage_cert_name = 7,
+		stage_cert_extensions = 8,
+		stage_cert_sign = 9,
+		stage_write_files = 10,
+	};
 
-		for (const auto& pair : LIBRARY_PAIRS) {
-			const bool ssl = !directory.empty()
-				? LoadLibraryA((directory + "\\" + pair[0]).c_str()) != nullptr
-				: LoadLibraryA(pair[0]) != nullptr;
-			if (!ssl) {
-				continue;
+	struct seh_generation_state {
+		const char* cert_path;
+		const char* key_path;
+		const char* san;
+		int* stage;
+		bool* san_failed;
+		EVP_PKEY_CTX** key_context;
+		EVP_PKEY** key;
+		X509** cert;
+		X509_EXTENSION** extension;
+	};
+
+	// Plain C-like struct of pointers/scalars only—no references, temporaries, or unwinding objects.
+	int generate_pair_seh_body(seh_generation_state* state) {
+		int result = 1;
+
+		__try {
+			*state->stage = stage_key_context;
+			*state->key_context = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+			if (*state->key_context == nullptr) {
+				__leave;
 			}
 
-			const bool crypto = !directory.empty()
-				? LoadLibraryA((directory + "\\" + pair[1]).c_str()) != nullptr
-				: LoadLibraryA(pair[1]) != nullptr;
-			if (crypto) {
-				return true;
+			*state->stage = stage_keygen_init;
+			if (EVP_PKEY_keygen_init(*state->key_context) != 1) {
+				__leave;
 			}
+
+			*state->stage = stage_keygen_bits;
+			if (EVP_PKEY_CTX_set_rsa_keygen_bits(*state->key_context, 2048) != 1) {
+				__leave;
+			}
+
+			*state->stage = stage_keygen;
+			if (EVP_PKEY_keygen(*state->key_context, state->key) != 1 || *state->key == nullptr) {
+				__leave;
+			}
+
+			*state->stage = stage_cert_new;
+			*state->cert = X509_new();
+			if (*state->cert == nullptr) {
+				__leave;
+			}
+
+			*state->stage = stage_cert_fields;
+			if (X509_set_version(*state->cert, 2) != 1) {
+				__leave;
+			}
+			ASN1_INTEGER_set(X509_get_serialNumber(*state->cert), static_cast<long>(time(nullptr)));
+			X509_gmtime_adj(X509_getm_notBefore(*state->cert), 0);
+			X509_gmtime_adj(X509_getm_notAfter(*state->cert), VALIDITY_SECONDS);
+			if (X509_set_pubkey(*state->cert, *state->key) != 1) {
+				__leave;
+			}
+
+			*state->stage = stage_cert_name;
+			const X509_NAME* name = X509_get_subject_name(*state->cert);
+			if (name == nullptr) {
+				__leave;
+			}
+			if (X509_NAME_add_entry_by_txt(const_cast<X509_NAME*>(name), "CN", MBSTRING_ASC,
+				reinterpret_cast<const unsigned char*>("vrc-eac-emutest"), -1, -1, 0) != 1) {
+				__leave;
+			}
+			if (X509_set_issuer_name(*state->cert, const_cast<X509_NAME*>(name)) != 1) {
+				__leave;
+			}
+
+			*state->stage = stage_cert_extensions;
+			// Trust anchor, so the client can verify against this file alone.
+			X509V3_CTX context;
+			X509V3_set_ctx_nodb(&context);
+			X509V3_set_ctx(&context, *state->cert, *state->cert, nullptr, nullptr, 0);
+
+			*state->extension = X509V3_EXT_conf_nid(nullptr, &context, NID_subject_alt_name, const_cast<char*>(state->san));
+			if (*state->extension != nullptr) {
+				X509_add_ext(*state->cert, *state->extension, -1);
+				X509_EXTENSION_free(*state->extension);
+				*state->extension = nullptr;
+			} else {
+				*state->san_failed = true;
+			}
+
+			*state->extension = X509V3_EXT_conf_nid(nullptr, &context, NID_basic_constraints, const_cast<char*>("critical,CA:TRUE"));
+			if (*state->extension != nullptr) {
+				X509_add_ext(*state->cert, *state->extension, -1);
+				X509_EXTENSION_free(*state->extension);
+				*state->extension = nullptr;
+			}
+
+			*state->stage = stage_cert_sign;
+			if (X509_sign(*state->cert, *state->key, EVP_sha256()) <= 0) {
+				__leave;
+			}
+
+			*state->stage = stage_write_files;
+			if (!write_pem_cstr(state->key_path, true, *state->key) || !write_pem_cstr(state->cert_path, false, *state->cert)) {
+				__leave;
+			}
+
+			*state->stage = stage_ok;
+			result = 0;
 		}
-		return false;
-	}();
-	return available;
+		__except (EXCEPTION_EXECUTE_HANDLER) {
+			result = 2;
+		}
+
+		return result;
+	}
+
+	// 0 success, 1 ordinary failure, 2 a structured exception.
+	int generate_pair(const char* cert_path, const char* key_path, const char* san, int& stage,
+		bool& san_failed) {
+		EVP_PKEY_CTX* key_context = nullptr;
+		EVP_PKEY* key = nullptr;
+		X509* cert = nullptr;
+		X509_EXTENSION* extension = nullptr;
+
+		seh_generation_state state{
+			cert_path,
+			key_path,
+			san,
+			&stage,
+			&san_failed,
+			&key_context,
+			&key,
+			&cert,
+			&extension,
+		};
+
+		const int result = generate_pair_seh_body(&state);
+
+		if (extension != nullptr) {
+			X509_EXTENSION_free(extension);
+		}
+		if (cert != nullptr) {
+			X509_free(cert);
+		}
+		if (key != nullptr) {
+			EVP_PKEY_free(key);
+		}
+		if (key_context != nullptr) {
+			EVP_PKEY_CTX_free(key_context);
+		}
+
+		return result;
+	}
 }
 
 std::string tls::certificate_path(const std::string& directory) {
@@ -176,75 +307,22 @@ bool tls::ensure_certificate(const std::string& directory, const std::vector<std
 
 	PLOGI.printf("Generating a self-signed TLS certificate");
 
-	EVP_PKEY_CTX* key_context = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
-	EVP_PKEY* key = nullptr;
-	const bool key_ok = key_context != nullptr
-		&& EVP_PKEY_keygen_init(key_context) == 1
-		&& EVP_PKEY_CTX_set_rsa_keygen_bits(key_context, 2048) == 1
-		&& EVP_PKEY_keygen(key_context, &key) == 1;
+	const auto san = build_san(hosts);
+	int stage = stage_ok;
+	bool san_failed = false;
+	const int result = generate_pair(cert_path.c_str(), key_path.c_str(), san.c_str(), stage, san_failed);
 
-	if (key_context != nullptr) {
-		EVP_PKEY_CTX_free(key_context);
+	if (san_failed) {
+		PLOGW.printf("Could not attach the subjectAltName extension");
 	}
-	if (!key_ok || key == nullptr) {
-		PLOGE.printf("RSA key generation failed");
+
+	if (result == 2) {
+		PLOGF.printf("OpenSSL faulted during certificate generation at stage %d", stage);
 		return false;
 	}
 
-	X509* cert = X509_new();
-	bool ok = cert != nullptr;
-	if (ok) {
-		ok = X509_set_version(cert, 2) == 1;
-		ASN1_INTEGER_set(X509_get_serialNumber(cert), static_cast<long>(time(nullptr)));
-		X509_gmtime_adj(X509_getm_notBefore(cert), 0);
-		X509_gmtime_adj(X509_getm_notAfter(cert), VALIDITY_SECONDS);
-		ok = ok && X509_set_pubkey(cert, key) == 1;
-
-		const X509_NAME* name = X509_get_subject_name(cert);
-		ok = ok && X509_NAME_add_entry_by_txt(const_cast<X509_NAME*>(name), "CN", MBSTRING_ASC,
-			reinterpret_cast<const unsigned char*>("vrc-eac-emutest"), -1, -1, 0) == 1;
-		ok = ok && X509_set_issuer_name(cert, name) == 1;
-
-		// Trust anchor, so the client can verify against this file alone.
-		X509V3_CTX context;
-		X509V3_set_ctx_nodb(&context);
-		X509V3_set_ctx(&context, cert, cert, nullptr, nullptr, 0);
-
-		const auto san = build_san(hosts);
-		X509_EXTENSION* san_extension = X509V3_EXT_conf_nid(
-			nullptr, &context, NID_subject_alt_name, const_cast<char*>(san.c_str()));
-		if (san_extension != nullptr) {
-			X509_add_ext(cert, san_extension, -1);
-			X509_EXTENSION_free(san_extension);
-		} else {
-			PLOGW.printf("Could not attach the subjectAltName extension");
-		}
-
-		X509_EXTENSION* basic = X509V3_EXT_conf_nid(
-			nullptr, &context, NID_basic_constraints, const_cast<char*>("critical,CA:TRUE"));
-		if (basic != nullptr) {
-			X509_add_ext(cert, basic, -1);
-			X509_EXTENSION_free(basic);
-		}
-
-		ok = ok && X509_sign(cert, key, EVP_sha256()) > 0;
-	}
-
-	if (!ok) {
-		PLOGE.printf("Certificate generation failed");
-		if (cert != nullptr) {
-			X509_free(cert);
-		}
-		EVP_PKEY_free(key);
-		return false;
-	}
-
-	const bool written = write_pem(key_path, true, key) && write_pem(cert_path, false, cert);
-	X509_free(cert);
-	EVP_PKEY_free(key);
-
-	if (!written) {
-		PLOGE.printf("Could not write the certificate to %s", directory.c_str());
+	if (result != 0) {
+		PLOGE.printf("Certificate generation failed at stage %d", stage);
 		return false;
 	}
 
@@ -261,32 +339,3 @@ bool tls::certificate_available(const std::string& directory, std::string& cert_
 	}
 	return true;
 }
-
-#else
-
-bool tls::openssl_available() {
-	return false;
-}
-
-std::string tls::certificate_path(const std::string& directory) {
-	return directory + "\\eac-emu-cert.pem";
-}
-
-std::string tls::key_path(const std::string& directory) {
-	return directory + "\\eac-emu-key.pem";
-}
-
-bool tls::ensure_certificate(const std::string&, const std::vector<std::string>&,
-	std::string& cert_path, std::string& key_path) {
-	PLOGW.printf("libhv was built without OpenSSL, TLS is unavailable");
-	cert_path.clear();
-	key_path.clear();
-	return false;
-}
-
-bool tls::certificate_available(const std::string&, std::string& cert_path) {
-	cert_path.clear();
-	return false;
-}
-
-#endif

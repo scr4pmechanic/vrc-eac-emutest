@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -40,6 +41,11 @@ namespace {
 	// The listener keeps a pointer to this for its whole life, so it cannot live on
 	// run_server's stack.
 	hssl_ctx_opt_t ssl_options{};
+
+	// ssl_options holds bare pointers and the generator reassigns cert_file/key_file, so
+	// these hold the strings the options actually point at.
+	std::string ssl_cert;
+	std::string ssl_key;
 
 	std::atomic<bool> has_active_connection = false;
 	std::atomic<bool> stopping = false;
@@ -255,77 +261,82 @@ void websocket_server::shutdown() {
 }
 
 void websocket_server::run_server(int port) {
-	// Generates the certificate the first time either listener comes up. Slow, but this
-	// is its own thread, not the loader lock.
+	// Blocks until the pair is ready. A second caller waits here instead of returning on
+	// a latch that is set before the keygen has finished.
 	bootstrapper::ensure_certificate(bootstrapper::directory);
 
-	hv::WebSocketService service;
-
-	// The EAC stream is bursty and goes quiet between challenges, and the client talks
-	// to us over a tunnel. Without pings the idle close kills a healthy connection
-	// mid-session; with a tight deadline a single late pong does the same. The client
-	// runs the matching interval and both sides auto-pong.
-	service.ping_interval = PING_INTERVAL_MS;
-	service.onopen = on_open;
-	service.onclose = on_close;
-	service.onmessage = on_message;
-
-	server = std::make_shared<hv::WebSocketServer>(&service);
-
-	// TLS is attempted whenever a certificate exists; only a failed context falls back to
-	// plaintext, and that is loud in the log because it means the session is readable on
-	// the wire.
+	// tls on means TLS or nothing.
 	bool tls = false;
-#if WITH_OPENSSL
-	if (!bootstrapper::cert_file.empty() && !bootstrapper::key_file.empty()) {
+	if (bootstrapper::tls_requested && !bootstrapper::cert_file.empty()
+		&& !bootstrapper::key_file.empty()) {
+		ssl_cert = bootstrapper::cert_file;
+		ssl_key = bootstrapper::key_file;
+
 		ssl_options.endpoint = HSSL_SERVER;
-		ssl_options.crt_file = bootstrapper::cert_file.c_str();
-		ssl_options.key_file = bootstrapper::key_file.c_str();
+		ssl_options.crt_file = ssl_cert.c_str();
+		ssl_options.key_file = ssl_key.c_str();
 		ssl_options.verify_peer = 0;
-
-		if (server->newSslCtx(&ssl_options) == 0) {
-			server->https_port = port;
-			tls = true;
-			PLOGI.printf("Listening with TLS on %s:%d", bootstrapper::bind_address.c_str(), port);
-		} else {
-			PLOGW.printf("TLS context failed, falling back to plaintext");
-		}
+		tls = true;
 	}
-#else
-	PLOGW.printf("Built without OpenSSL, listening in plaintext");
-#endif
 
-	// Published after the context decision and before the port is reachable, so the
-	// client never reads a mode this listener is not actually serving.
+	if (bootstrapper::tls_requested && !tls) {
+		PLOGF.printf("tls is on but no certificate is available");
+	}
+
+	// Published after the decision and before the port is reachable, so the client never
+	// reads a mode this listener is not actually serving.
 	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
 
-	// setHost() with no argument binds 0.0.0.0, which put the anticheat channel on the
-	// network even for a loopback install. The address is loopback unless configured
-	// otherwise.
-	server->setHost(bootstrapper::bind_address.c_str());
-	if (!tls) {
-		server->setPort(port);
-	}
-	server->setThreadNum(4);
+	// One run() per attempt on a freshly built server. Reusing the object across run()
+	// calls re-listens on closed descriptors - stop() deletes privdata and leaves
+	// listenfd set - which is what crashed on the second and third call.
+	for (int attempt = 0; attempt < 2 && !stopping.load(); ++attempt) {
+		hv::WebSocketService service;
 
-	const auto host = bootstrapper::bind_address;
-	const int result = server->run();
+		// The EAC stream is bursty and goes quiet between challenges, and the client
+		// talks to us over a tunnel. Without pings the idle close kills a healthy
+		// connection mid-session; with a tight deadline a single late pong does the same.
+		service.ping_interval = PING_INTERVAL_MS;
+		service.onopen = on_open;
+		service.onclose = on_close;
+		service.onmessage = on_message;
 
-	// A configured address can be absent at startup: a Tailscale or VPN interface is not
-	// up until its service is, and the retry loop below would otherwise retry the same
-	// missing address thirty times and never listen on anything. Fall back to every
-	// interface and say so, loudly, because the SAN may not cover what clients dial.
-	if (result != 0 && !stopping.load() && host != "0.0.0.0") {
+		server = std::make_shared<hv::WebSocketServer>(&service);
+
+		// setHost() with no argument binds 0.0.0.0, which put the anticheat channel on
+		// the network even for a loopback install.
+		const auto host = bootstrapper::bind_address;
+		server->setHost(host.c_str());
+		server->setThreadNum(4);
+
+		if (tls) {
+			if (server->newSslCtx(&ssl_options) == 0) {
+				server->https_port = port;
+				PLOGI.printf("Listening with TLS on %s:%d", host.c_str(), port);
+			} else {
+				PLOGF.printf("TLS context failed, listening in plaintext");
+				tls = false;
+				bootstrapper::publish_tls_state(bootstrapper::directory, false);
+			}
+		}
+		if (!tls) {
+			server->setPort(port);
+		}
+
+		const int result = server->run();
+		if (result == 0 || stopping.load() || host == "0.0.0.0") {
+			return;
+		}
+
+		// A configured address can be absent at startup: a Tailscale or VPN interface is
+		// not up until its service is, and the retry loop in launch() would otherwise
+		// retry the same missing address and never listen on anything. Say so loudly,
+		// because the SAN may not cover what clients dial.
 		PLOGW.printf("Bind to %s failed (%d), retrying on every interface", host.c_str(), result);
 		bootstrapper::bind_address = "0.0.0.0";
-		server->setHost("0.0.0.0");
-		server->run();
 	}
-	
-	// SO_REUSEADDR is already on: hv::ServerBase::reuse_addr defaults to 1, so a socket
-	// left in TIME_WAIT by a previous instance does not refuse the rebind.
-	server->setThreadNum(4);
-	server->run();
+
+	PLOGE.printf("Listener on %d could not bind", port);
 }
 
 void websocket_server::launch(int port) {

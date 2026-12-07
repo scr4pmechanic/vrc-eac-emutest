@@ -114,5 +114,11 @@ void eos_anticheat::receive_message_from_server(EOS_HAntiCheatClient handle, EOS
 		return;
 	}
 
+	// A payload with no length reaches the base64 encoder as an empty range, and a
+	// null Data reaches it as a null pointer.
+	if (options.Data == nullptr || options.DataLengthBytes == 0) {
+		PLOGD.printf("ReceiveMessageFromServer carried no payload");
+	}
+
 	eos_anticheat_client_receive_message_from_server(handle, &options);
 }

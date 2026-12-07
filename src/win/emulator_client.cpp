@@ -13,10 +13,10 @@
 #include "sock/packet_sender.h"
 
 emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
-	bool use_tls, bool verify, bool allow_plaintext)
+	bool use_tls, bool verify)
 	: address(std::move(address)), http_port(http_port),
 	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)), client(),
-	  tls_enabled(use_tls), verify_peer(verify), allow_plaintext(allow_plaintext) {
+	  tls_enabled(use_tls), verify_peer(verify) {
 	instance = this;
 }
 
@@ -36,7 +36,9 @@ void emulator_client::connect(int tcp_port) {
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
-	client.run(address, tcp_port, tls_available(), allow_plaintext);
+	// Plaintext is allowed exactly when TLS was not asked for, so a tls install cannot
+	// silently downgrade.
+	client.run(address, tcp_port, tls_available());
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {
@@ -56,8 +58,7 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 	nlohmann::json serialized;
 	request->serialize(serialized);
 
-	// use_tls() follows the transport, so a plaintext fallback also moves the task
-	// endpoint with it.
+	// use_tls() follows the transport, so the task endpoint moves with it.
 	const std::string url = std::format("{}://{}:{}/task", use_tls() ? "https" : "http", address, http_port);
 	auto res = requests::post(url.c_str(), serialized.dump());
 	if (res == nullptr) {

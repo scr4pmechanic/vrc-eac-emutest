@@ -113,6 +113,12 @@ namespace {
 			}
 		}
 
+		// tls is the only switch now. An old require_tls folds into it.
+		const bool legacy_require = parsed.contains("require_tls") && parsed["require_tls"].is_boolean()
+			&& parsed["require_tls"].get<bool>();
+		client["tls"] = legacy_require
+			|| (parsed.contains("tls") && parsed["tls"].is_boolean() && parsed["tls"].get<bool>());
+
 		if (utils::write_file(config_path(), client.dump(4))) {
 			PLOGI.printf("Migrated config.json to client.json");
 		}
@@ -145,7 +151,6 @@ EmulatorStauts emulator_initializer::init() {
 		json["tcp"] = 7777;
 		json["http"] = 7778;
 		json["tls"] = false;
-		json["require_tls"] = false;
 		json["logger"] = "info";
 		utils::write_file(path, json.dump(4));
 
@@ -186,20 +191,14 @@ EmulatorStauts emulator_initializer::init() {
 	// Decided from this half's own client.json. The server writes eac-emu.tls next to
 	// itself, which a client on another machine never sees, so that file cannot be the
 	// source of truth here.
-	const bool tls_wanted = json.contains("tls") && json["tls"].is_boolean() && json["tls"].get<bool>();
-	const bool tls_required = json.contains("require_tls") && json["require_tls"].is_boolean()
-		&& json["require_tls"].get<bool>();
+	const bool tls = json.contains("tls") && json["tls"].is_boolean() && json["tls"].get<bool>();
 
 	std::string ca_file;
-	bool use_tls = false;
 	bool verify = false;
 
-	if (tls_wanted) {
-		if (!tls::openssl_available()) {
-			PLOGW.printf("tls is on but the OpenSSL runtime is not present");
-		} else if (tls::certificate_available(directory, ca_file)) {
+	if (tls) {
+		if (tls::certificate_available(directory, ca_file)) {
 			// Only possible when the server's certificate was copied here as well.
-			use_tls = true;
 			verify = true;
 			PLOGD.printf("Verifying the server against %s", ca_file.c_str());
 		} else {
@@ -207,21 +206,14 @@ EmulatorStauts emulator_initializer::init() {
 			// option when the certificate was not copied over.
 			PLOGW.printf("No eac-emu-cert.pem beside the game, TLS will run unverified "
 				"(copy it from the server folder to verify the peer)");
-			use_tls = true;
 		}
-	}
-
-	if (!use_tls) {
-		if (tls_required) {
-			PLOGE.printf("require_tls is on and TLS is unavailable, refusing to use plaintext");
-			return EmulatorStauts::REQUIRED_CLOSE;
-		}
-		PLOGW.printf("TLS is off for this install, the transport will run in plaintext");
+	} else {
+		PLOGI.printf("tls is off for this install, the transport will run in plaintext");
 	}
 
 	// The secret is issued by the server in the handshake and lives only in memory, so
 	// there is nothing to read from disk and nothing to keep in sync between machines.
-	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify, !tls_required);
+	client = new emulator_client(address, http_port, std::string(), ca_file, tls, verify);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }

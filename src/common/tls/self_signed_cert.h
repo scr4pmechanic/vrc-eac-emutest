@@ -4,15 +4,10 @@
 #include <vector>
 
 namespace tls {
-	// True when the OpenSSL runtime is actually loadable in this process. OpenSSL is
-	// delay-loaded, so this has to be asked before any other entry point here is used:
-	// a delayed import that is missing raises instead of returning a failure.
-	bool openssl_available();
-
 	// Ensures a usable certificate/key pair exists in `directory`, generating one when it
 	// is missing, unparseable, expired, or does not cover every name in `hosts`. Outputs
-	// the two paths. False means TLS is unavailable and the caller should fall back to
-	// plaintext.
+	// the two paths. False means the pair could not be produced; the caller has no
+	// plaintext transport to fall back to.
 	//
 	// This generates an RSA key, so it is slow enough to matter and must not be called
 	// under the loader lock.

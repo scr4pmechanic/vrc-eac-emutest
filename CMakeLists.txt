@@ -65,7 +65,9 @@ file(GLOB_RECURSE includes_deps CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/common/*.h"
 )
 
-find_package(OpenSSL QUIET)
+# Required, not optional. TLS is the only transport now, so a configure without
+# OpenSSL is a hard error instead of a build that silently serves plaintext.
+find_package(OpenSSL REQUIRED)
 
 # Everything under src/common is shared by both targets. As a plain source list it was
 # compiled twice, per target, from a list repeated in each CMakeLists - which is how the
@@ -126,35 +128,18 @@ target_include_directories(eosemulator_common PRIVATE
 )
 target_link_libraries(eosemulator_common PRIVATE hv_static)
 
-# self_signed_cert.cpp compiles its OpenSSL half only when this is defined, and it needs
-# the headers to do so. The final targets repeat the define through the hardening
-# function; this is the compile side of it for the shared objects.
-#
-# The condition matches dependencies/libhv's own switch, so the object files never
-# enable TLS against a libhv that was built without it.
-if(OpenSSL_FOUND)
-    target_compile_definitions(eosemulator_common PRIVATE WITH_OPENSSL=1)
-    target_link_libraries(eosemulator_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-endif()
+# self_signed_cert.cpp needs the headers and the define. Unconditional, because the
+# configure above already refused to run without OpenSSL.
+target_compile_definitions(eosemulator_common PRIVATE WITH_OPENSSL=1)
+target_link_libraries(eosemulator_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
-# OpenSSL must not be a load-time dependency.
+# OpenSSL is a hard import on both targets: no delay-load, no runtime probe, no
+# plaintext fallback. If the DLLs are missing at run time the module fails to load and
+# says so, instead of raising on the first call half way through a keygen.
 #
-# version.dll is loaded by the game before anything else runs, by path, with nothing
-# on the search order but the game folder. A hard import on libssl/libcrypto that is
-# not sitting next to it makes that load fail and the emulator never starts at all -
-# no console, no log, nothing - because the half that would have reported it is the
-# half that failed.
-#
-# Two things prevent that:
-#
-#  * the runtime DLLs are copied next to each target, so a normal build ships them
-#  * delay-load, so if they still go missing the imports resolve only when a TLS
-#    symbol is actually reached and the transport degrades to plaintext instead
-#
-# Callers additionally probe tls::openssl_available() before touching any OpenSSL
-# symbol, because a delay-loaded import that is missing raises rather than returns.
-function(eosemulator_harden_openssl target)
-    if(NOT TARGET "${target}" OR NOT OpenSSL_FOUND)
+# The runtime DLLs are copied next to each target so a normal build ships them.
+function(eosemulator_require_openssl target)
+    if(NOT TARGET "${target}")
         return()
     endif()
 
@@ -168,29 +153,6 @@ function(eosemulator_harden_openssl target)
     if(NOT _ssl_type STREQUAL "SHARED_LIBRARY" AND NOT _crypto_type STREQUAL "SHARED_LIBRARY")
         message(STATUS "${target}: OpenSSL is static, nothing to deploy")
         return()
-    endif()
-
-    if(MSVC)
-        # The delay-load helper stubs. Without this the linker wants the DLLs at load,
-        # and /DELAYLOAD is an MSVC (and lld-link) option only.
-        target_link_libraries(${target} PRIVATE delayimp)
-
-        # Fixed names: the import table carries whichever pair this OpenSSL shipped, and
-        # LNK4199 (delay-load ignored, no imports) is a harmless warning for the rest.
-        foreach(_name
-                libssl-4-x64.dll libcrypto-4-x64.dll
-                libssl-3-x64.dll libcrypto-3-x64.dll
-                libssl-1_1-x64.dll libcrypto-1_1-x64.dll
-                libssl-4.dll libcrypto-4.dll
-                libssl-3.dll libcrypto-3.dll
-                libssl-1_1.dll libcrypto-1_1.dll)
-            target_link_options(${target} PRIVATE "/DELAYLOAD:${_name}")
-        endforeach()
-    elseif(MINGW)
-        # mingw-w64 has no /DELAYLOAD. The copied runtime DLLs are the mitigation, and
-        # openssl_available() keeps a missing pair a plaintext fallback rather than a
-        # load failure, so nothing here needs a link option.
-        message(STATUS "${target}: mingw build, OpenSSL is a hard import")
     endif()
 
     # TARGET_RUNTIME_DLLS resolves the real runtime files of every imported shared
@@ -209,5 +171,5 @@ add_subdirectory(src/linux)
 
 # After the targets exist. Both DLLs live in the game folder next to version.dll, so
 # both need the same treatment.
-eosemulator_harden_openssl(EOSSDK-Win64-Shipping)
-eosemulator_harden_openssl(version)
+eosemulator_require_openssl(EOSSDK-Win64-Shipping)
+eosemulator_require_openssl(version)

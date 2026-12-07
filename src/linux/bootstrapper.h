@@ -18,11 +18,9 @@ namespace bootstrapper {
 	inline std::string cert_file;
 	inline std::string key_file;
 
+	// The single transport switch. On means TLS or nothing: the listener refuses to fall
+	// back to plaintext. Off means plaintext and no certificate work at all.
 	inline bool tls_requested = false;
-
-	// From server.json. When true, a TLS transport is mandatory: the listeners will not
-	// quietly serve plaintext if the runtime or the certificate is unavailable.
-	inline bool require_tls = false;
 
 	inline bool strict_hook = true;
 	inline std::string directory;
@@ -30,7 +28,12 @@ namespace bootstrapper {
 	void main(int tcp_port, int http_port);
 
 	void prepare_identity(const std::string& directory);
+
+	// Generates the certificate on first use and blocks any second caller until it is
+	// done. RSA keygen is slow, so this runs on a listener thread, never under the loader
+	// lock.
 	void ensure_certificate(const std::string& directory);
+
 	void publish_tls_state(const std::string& directory, bool active);
 
 	// Replaces the secret with fresh entropy. Called at startup and on every new client
