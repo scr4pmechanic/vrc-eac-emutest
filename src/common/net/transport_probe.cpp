@@ -1,4 +1,4 @@
-#include "transport_probe.h"
+#include "common/net/transport_probe.h"
 
 #include <cstring>
 #include <mutex>
@@ -61,8 +61,6 @@ namespace {
 			ioctlsocket(socket, FIONBIO, &nonblocking);
 
 			if (::connect(socket, entry->ai_addr, static_cast<int>(entry->ai_addrlen)) != 0) {
-				// Writability after a pending connect means it finished, successfully or
-				// not; SO_ERROR carries the verdict.
 				int error = 0;
 				int length = sizeof(error);
 				const bool finished = WSAGetLastError() == WSAEWOULDBLOCK && ready(socket, false, timeout_ms)
@@ -98,10 +96,7 @@ transport::kind transport::probe(const std::string& host, const int port, const 
 		return kind::unknown;
 	}
 
-	// TLS is the default, not the exception. A plaintext listener always answers a
-	// well-formed request with "HTTP/"; a TLS one answers with an alert (0x15) or just
-	// closes, and the close is what used to read as "unknown" because the alert was not
-	// flushed first. Only a real HTTP status line counts as plaintext.
+	// Default to TLS; treat TLS alerts or EOF closes as TLS and only "HTTP/" as plaintext.
 	kind result = kind::tls;
 	if (ready(socket, true, timeout_ms)) {
 		unsigned char first[5] = {};

@@ -72,15 +72,42 @@ find_package(OpenSSL REQUIRED)
 # Everything under src/common is shared by both targets. As a plain source list it was
 # compiled twice, per target, from a list repeated in each CMakeLists - which is how the
 # two halves drifted into different proof encodings. One object library, compiled once.
+#
+# Grouped by area: sys and text are leaf utilities, config reads the JSON both halves
+# own, log is the sink stack, pipe is the plugin bridge, libhv wraps libhv's logger.
 add_library(eosemulator_common OBJECT
-        src/common/utils.cpp
-        src/common/utils.h
-        src/common/hv_log.cpp
-        src/common/hv_log.h
-        src/common/transport_probe.cpp
-        src/common/transport_probe.h
-        src/common/log_bridge.cpp
-        src/common/log_bridge.h
+        src/common/sys/paths.cpp
+        src/common/sys/paths.h
+        src/common/sys/process.cpp
+        src/common/sys/process.h
+        src/common/sys/text.cpp
+        src/common/sys/text.h
+
+        src/common/config/identity.cpp
+        src/common/config/identity.h
+        src/common/config/json_config.cpp
+        src/common/config/json_config.h
+
+        src/common/log/log.cpp
+        src/common/log/log.h
+        src/common/log/format.cpp
+        src/common/log/format.h
+        src/common/log/state.cpp
+        src/common/log/state.h
+        src/common/log/console_sink.cpp
+        src/common/log/console_sink.h
+        src/common/log/file_sink.cpp
+        src/common/log/file_sink.h
+        src/common/log/router.cpp
+        src/common/log/router.h
+
+        src/common/libhv/hv_log.cpp
+        src/common/libhv/hv_log.h
+        src/common/pipe/log_bridge.cpp
+        src/common/pipe/log_bridge.h
+        src/common/net/transport_probe.cpp
+        src/common/net/transport_probe.h
+
         src/common/crypto/sha256.cpp
         src/common/crypto/sha256.h
         src/common/tls/self_signed_cert.cpp
@@ -123,7 +150,7 @@ set_target_properties(eosemulator_common PROPERTIES POSITION_INDEPENDENT_CODE ON
 # An object library is a target of its own, so nothing the DLLs get from their own
 # target_link_libraries reaches it. hv_static carries libhv's include roots, and the
 # common sources include hv/hlog.h, so it has to be linked here too or the compile of
-# utils.cpp fails on a missing header. The explicit include roots repeat the directory
+# hv_log.cpp fails on a missing header. The explicit include roots repeat the directory
 # scope above so this target cannot be broken by a later reordering.
 target_include_directories(eosemulator_common PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/includes"

@@ -11,8 +11,8 @@ namespace anticheat_notification {
 
 	void ensure_message_to_server_bound(EOS_HAntiCheatClient handle, int api_version);
 
-	// Resolves the interface itself and binds. Used by the reconnect replay, whose
-	// packets arrive after the cached handle has been cleared by the transport drop.
+	// Resolves the interface itself and binds. Used by the reconnect replay, whose packets
+	// arrive after the transport drop cleared the cached handle.
 	void rebind(int api_version);
 
 	void clear_message_to_server_bound();
@@ -20,6 +20,6 @@ namespace anticheat_notification {
 
 class notify_message_to_server_handler {
 public:
-	// static: handler_registry stores the address directly in a plain function pointer.
+	// static: handler_registry stores the address in a plain function pointer.
 	static void handle(std::shared_ptr<packet> packet);
 };

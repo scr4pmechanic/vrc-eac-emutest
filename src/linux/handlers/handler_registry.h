@@ -34,8 +34,7 @@ public:
 		PLOGD.printf("Collected %zu handlers", handlers.size());
 	}
 
-	// Verbose rather than error: an unknown id is normal while the protocol is
-	// ahead of the emulator, and the caller already has the id in the log line.
+	// Verbose: an unknown id is normal while the protocol is ahead of the emulator.
 	static HandlerFuncPtr get_handler_by_id(const uint8_t packet_id) {
 		const auto found = handlers.find(packet_id);
 		if (found == handlers.end()) {

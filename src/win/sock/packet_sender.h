@@ -15,6 +15,8 @@ class packet_sender {
 	std::condition_variable cv;
 	std::vector<std::shared_ptr<packet>> queued_packet;
 
+	size_t dropped_packets = 0;
+
 	void run_loopback();
 
 public:

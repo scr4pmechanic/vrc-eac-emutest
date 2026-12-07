@@ -3,85 +3,19 @@
 #include <optional>
 #include <string>
 
-#include "common/tls/self_signed_cert.h"
 #include "common/transport_probe.h"
 #include "common/utils.h"
 #include "win/emulator_client.h"
 
 namespace {
-	// This side is the client, so it owns client.json. The server owns server.json.
+	// This side is the client, so it owns client.json.
 	std::string config_path() {
 		const auto dir = utils::executable_directory();
-		if (dir.empty()) {
-			return "client.json";
-		}
-		return dir + "\\client.json";
+		return dir.empty() ? "client.json" : dir + "\\client.json";
 	}
 
-	std::string trim(const std::string& value) {
-		const auto first = value.find_first_not_of(" \t\r\n");
-		if (first == std::string::npos) {
-			return {};
-		}
-		const auto last = value.find_last_not_of(" \t\r\n");
-		return value.substr(first, last - first + 1);
-	}
-
-	// Accept both the flat shape and the nested ports object an older config may carry.
-	int read_port(const nlohmann::json& config, const char* flat_key, const char* nested_key, int fallback) {
-		if (config.contains(flat_key) && config[flat_key].is_number()) {
-			return config[flat_key].get<int>();
-		}
-		if (config.contains("ports") && config["ports"].is_object()
-			&& config["ports"].contains(nested_key) && config["ports"][nested_key].is_number()) {
-			return config["ports"][nested_key].get<int>();
-		}
-		return fallback;
-	}
-
-	plog::Severity parse_severity(const nlohmann::json& config) {
-		const nlohmann::json* value = nullptr;
-		if (config.contains("logger")) {
-			value = &config["logger"];
-		} else if (config.contains("logging")) {
-			value = &config["logging"];
-		} else {
-			return plog::info;
-		}
-
-		if (value->is_boolean()) {
-			return value->get<bool>() ? plog::debug : plog::none;
-		}
-		if (!value->is_string()) {
-			return plog::info;
-		}
-
-		const auto level = value->get<std::string>();
-		if (level == "verbose") {
-			return plog::verbose;
-		}
-		if (level == "debug") {
-			return plog::debug;
-		}
-		if (level == "info") {
-			return plog::info;
-		}
-		if (level == "warning") {
-			return plog::warning;
-		}
-		if (level == "error") {
-			return plog::error;
-		}
-		return plog::none;
-	}
-
-	bool valid_port(int port) {
+	bool valid_port(const int port) {
 		return port > 0 && port <= 65535;
-	}
-
-	void announce(const std::string& path) {
-		PLOGI.printf("client.json was missing, wrote a starter file to %s", path.c_str());
-		PLOGW.printf("Set ip to the server's address, then start the game again");
 	}
 
 	// An install from before the split has one config.json. Seed client.json from it once
@@ -114,11 +48,8 @@ namespace {
 			}
 		}
 
-		// tls is the only switch now. An old require_tls folds into it.
-		const bool legacy_require = parsed.contains("require_tls") && parsed["require_tls"].is_boolean()
-			&& parsed["require_tls"].get<bool>();
-		client["tls"] = legacy_require
-			|| (parsed.contains("tls") && parsed["tls"].is_boolean() && parsed["tls"].get<bool>());
+		client["tls"] = utils::read_bool(parsed, "require_tls", false)
+			|| utils::read_bool(parsed, "tls", false);
 
 		if (utils::write_file(config_path(), client.dump(4))) {
 			PLOGI.printf("Migrated config.json to client.json");
@@ -127,16 +58,16 @@ namespace {
 }
 
 emulator_client* client;
+
 EmulatorStauts emulator_initializer::init() {
-	// VRChat calls EOS_Initialize more than once. Without this, each call builds a
-	// second client, opens a second socket, and abandons the first.
+	// VRChat calls EOS_Initialize more than once; each call would otherwise build a second
+	// client, open a second socket and abandon the first.
 	if (client != nullptr) {
 		PLOGD.printf("Emulator client already running, reusing it");
 		return EmulatorStauts::OK;
 	}
 
-	// libhv may reinstate its own file logger while starting up; take it back so the
-	// session stays in the one log.
+	// libhv may reinstate its own file logger while starting up.
 	utils::bind_libhv_logging();
 
 	const auto directory = utils::executable_directory();
@@ -155,7 +86,8 @@ EmulatorStauts emulator_initializer::init() {
 		json["logger"] = "info";
 		utils::write_file(path, json.dump(4));
 
-		announce(path);
+		PLOGI.printf("client.json was missing, wrote a starter file to %s", path.c_str());
+		PLOGW.printf("Set ip to the server's address, then start the game again");
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
@@ -172,12 +104,12 @@ EmulatorStauts emulator_initializer::init() {
 		return EmulatorStauts::REQUIRED_CLOSE;
 	}
 
-	utils::set_log_level(parse_severity(json));
+	utils::set_log_level(utils::parse_severity(json));
 
-	const auto http_port = read_port(json, "http", "http", 7778);
-	const auto tcp_port = read_port(json, "tcp", "tcp", 7777);
+	const auto http_port = utils::read_port(json, "http", 7778);
+	const auto tcp_port = utils::read_port(json, "tcp", 7777);
 	const auto address = json.contains("ip") && json["ip"].is_string()
-		? trim(json["ip"].get<std::string>())
+		? utils::trim(json["ip"].get<std::string>())
 		: std::string("127.0.0.1");
 
 	if (!valid_port(http_port) || !valid_port(tcp_port)) {
@@ -189,20 +121,13 @@ EmulatorStauts emulator_initializer::init() {
 		PLOGW.printf("client.json still holds the placeholder address, connect will fail");
 	}
 
-	// Decided from this half's own client.json. The server writes eac-emu.tls next to
-	// itself, which a client on another machine never sees, so that file cannot be the
-	// source of truth here.
-	const bool tls = json.contains("tls") && json["tls"].is_boolean() && json["tls"].get<bool>();
-
-	// No switch on this side. The server decides, and the client asks which one it is
-	// before connecting.
+	// The server writes eac-emu.tls next to itself, which a client on another machine
+	// never sees, so the mode is probed instead.
 	std::string ca_file;
 	const bool verify = false;
 
-	const auto detected = transport::probe(address, http_port);
 	bool use_tls = true;
-
-	switch (detected) {
+	switch (transport::probe(address, http_port)) {
 	case transport::kind::tls:
 		PLOGI.printf("Server on %s:%d answered over TLS, connecting with TLS", address.c_str(), http_port);
 		break;
@@ -215,8 +140,7 @@ EmulatorStauts emulator_initializer::init() {
 		break;
 	}
 
-	// The secret is issued by the server in the handshake and lives only in memory, so
-	// there is nothing to read from disk and nothing to keep in sync between machines.
+	// The secret is issued by the server in the handshake and lives only in memory.
 	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;

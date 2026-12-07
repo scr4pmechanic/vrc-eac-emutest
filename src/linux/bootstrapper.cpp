@@ -28,17 +28,13 @@ namespace {
 	std::atomic<bool> stopped = false;
 
 	constexpr DWORD FRAME_MS = 1000 / 30;
-
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
-
 	constexpr auto CLIENT_GRACE = std::chrono::seconds(10);
 
-	// A handshake for a new client process arrives a few milliseconds after the replay
-	// that already built the platform. Tearing that platform down and rebuilding it is a
-	// full EOS re-create per launch and logs "FinalizeInit did not occur".
+	// A new client process handshakes milliseconds after the replay that already built
+	// the platform; rebuilding it is a full EOS re-create per launch.
 	constexpr auto FRESH_CLIENT_WINDOW = std::chrono::seconds(3);
 
-	// Hex characters. 32 of them is 128 bits.
 	constexpr size_t SECRET_LENGTH = 32;
 
 	std::mutex publish_mutex;
@@ -46,8 +42,6 @@ namespace {
 
 	bool teardown_pending = false;
 	std::chrono::steady_clock::time_point disconnected_at{};
-
-	// When the current connection was accepted. Zero until the first one.
 	std::chrono::steady_clock::time_point connected_at{};
 
 	std::string generate_secret() {
@@ -64,38 +58,12 @@ namespace {
 		return secret;
 	}
 
-	std::string trim(const std::string& value) {
-		const auto first = value.find_first_not_of(" \t\r\n");
-		if (first == std::string::npos) {
-			return {};
-		}
-		const auto last = value.find_last_not_of(" \t\r\n");
-		return value.substr(first, last - first + 1);
-	}
-
 	std::string server_config_path(const std::string& directory) {
 		return directory + "\\server.json";
 	}
 
 	std::string tls_state_path(const std::string& directory) {
 		return directory + "\\eac-emu.tls";
-	}
-
-	std::wstring to_wide(const std::string& narrow) {
-		if (narrow.empty()) {
-			return {};
-		}
-
-		const int size = MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(),
-			static_cast<int>(narrow.size()), nullptr, 0);
-		if (size <= 0) {
-			return {};
-		}
-
-		std::wstring wide(static_cast<size_t>(size), L'\0');
-		MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(), static_cast<int>(narrow.size()),
-			wide.data(), size);
-		return wide;
 	}
 }
 
@@ -128,8 +96,7 @@ std::string bootstrapper::current_secret() {
 }
 
 void bootstrapper::publish_tls_state(const std::string& directory, const bool active) {
-	// A two-byte flag, not material. A client on another host has its own copy of this
-	// and decides from its own client.json instead.
+	// A two-byte flag, not material: a client elsewhere decides from its own client.json.
 	std::lock_guard lock(publish_mutex);
 	if (!utils::write_file(tls_state_path(directory), active ? "1\n" : "0\n")) {
 		PLOGE.printf("Could not write %s", tls_state_path(directory).c_str());
@@ -139,7 +106,7 @@ void bootstrapper::publish_tls_state(const std::string& directory, const bool ac
 void bootstrapper::prepare_identity(const std::string& directory) {
 	bootstrapper::directory = directory;
 
-	DeleteFileW(to_wide(tls_state_path(directory)).c_str());
+	DeleteFileW(utils::to_wide(tls_state_path(directory)).c_str());
 
 	const auto path = server_config_path(directory);
 	const auto text = utils::read_file(path);
@@ -161,10 +128,10 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 
 	std::string bind;
 	if (config.contains("bind") && config["bind"].is_string()) {
-		bind = trim(config["bind"].get<std::string>());
+		bind = utils::trim(config["bind"].get<std::string>());
 	}
 	if (bind.empty() && config.contains("ip") && config["ip"].is_string()) {
-		bind = trim(config["ip"].get<std::string>());
+		bind = utils::trim(config["ip"].get<std::string>());
 	}
 	if (bind.empty() || bind == "192.168.XXX.XXX") {
 		bind = "0.0.0.0";
@@ -185,18 +152,16 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 		if (!entry.is_string()) {
 			continue;
 		}
-		const auto name = trim(entry.get<std::string>());
+		const auto name = utils::trim(entry.get<std::string>());
 		if (!name.empty()) {
 			bootstrapper::cert_names.push_back(name);
 		}
 	}
 
-	// Memory only. The handshake issues it to the client and rotates it per client
-	// process, so nothing has to be copied between machines and no file can go stale.
+	// Memory only: issued to the client in the handshake and rotated per process.
 	rotate_secret();
 
-	// The single TLS switch. An old require_tls is folded in once and then dropped, so
-	// there is exactly one key to reason about from here on.
+	// The single TLS switch. An old require_tls is folded in once and then dropped.
 	const bool legacy_require = config.contains("require_tls") && config["require_tls"].is_boolean()
 		&& config["require_tls"].get<bool>();
 
@@ -224,16 +189,13 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 	}
 	bootstrapper::strict_hook = config["strict_hook"].get<bool>();
 
-	// Nothing is adopted from disk any more: the pair is built per process by the
-	// listener, so there is no existing pair to look for.
+	// Nothing is adopted from disk: the pair is built per process by the listener.
 	if (!bootstrapper::tls_requested) {
 		publish_tls_state(directory, false);
 	}
 
-	if (dirty) {
-		if (!utils::write_file(path, config.dump(4))) {
-			PLOGE.printf("Could not write %s", path.c_str());
-		}
+	if (dirty && !utils::write_file(path, config.dump(4))) {
+		PLOGE.printf("Could not write %s", path.c_str());
 	}
 
 	PLOGI.printf("Server identity ready: bind=%s names=%zu tls=%d strict=%d",
@@ -252,8 +214,8 @@ void bootstrapper::ensure_certificate() {
 	static std::mutex mutex;
 	static bool attempted = false;
 
-	// Held across the work. The latch is set here and not earlier because the mutex is
-	// what makes a second caller wait rather than read half-written material.
+	// Held across the work: the mutex is what makes a second caller wait rather than
+	// read half-written material.
 	std::lock_guard lock(mutex);
 	if (attempted) {
 		return;
@@ -269,9 +231,7 @@ void bootstrapper::ensure_certificate() {
 	if (!bootstrapper::bind_address.empty() && bootstrapper::bind_address != "0.0.0.0") {
 		hosts.push_back(bootstrapper::bind_address);
 	}
-	for (const auto& name : bootstrapper::cert_names) {
-		hosts.push_back(name);
-	}
+	hosts.insert(hosts.end(), bootstrapper::cert_names.begin(), bootstrapper::cert_names.end());
 	hosts.push_back("localhost");
 	hosts.push_back("127.0.0.1");
 
@@ -283,8 +243,7 @@ void bootstrapper::ensure_certificate() {
 		return;
 	}
 
-	// Printed so two machines can be checked against each other by eye, since nothing
-	// verifies the certificate itself.
+	// Printed so two machines can be compared by eye; nothing verifies the certificate.
 	PLOGI.printf("Ephemeral certificate ready, sha256=%s", tls::fingerprint(bootstrapper::material).c_str());
 }
 
@@ -294,8 +253,8 @@ void bootstrapper::teardown_eos() {
 		return;
 	}
 
-	// The platform was built for the connection that is still open, so there is no
-	// previous session to clear. Rebuilding it would cost a full EOS re-create.
+	// The platform was built for the connection that is still open, so rebuilding it
+	// would cost a full EOS re-create.
 	if (connected_at.time_since_epoch().count() != 0
 		&& std::chrono::steady_clock::now() - connected_at < FRESH_CLIENT_WINDOW) {
 		PLOGD.printf("Platform is newer than the connection, keeping it");
@@ -387,9 +346,8 @@ void bootstrapper::emulator_loop() {
 }
 
 bool bootstrapper::hook_winmain() {
-	// A second EOS_Initialize reaches here again, and MH_Initialize then reports
-	// ALREADY_INITIALIZED. Treating that as failure logged "No takeover" on every
-	// repeat call.
+	// A second EOS_Initialize reaches here again and MH_Initialize then reports
+	// ALREADY_INITIALIZED, which is not a failure.
 	const auto init = MH_Initialize();
 	if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
 		PLOGF.printf("MH_Initialize failed: %d", static_cast<int>(init));

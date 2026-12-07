@@ -18,31 +18,23 @@
 
 namespace anticheat_notification {
 	namespace {
-		// Guards everything below. Never held across an EOS call: the SDK can invoke
-		// the message callback synchronously from inside one, and that callback takes
-		// this same lock.
+		// Never held across an EOS call: the SDK can invoke the message callback
+		// synchronously from inside one, and that callback takes this same lock.
 		std::mutex state_mutex;
 
-		// Atomic because the receive path reads it without the lock while
-		// clear_message_to_server_bound() stores 0 from the tick thread.
+		// Atomic because the receive path reads it without the lock.
 		std::atomic<EOS_HAntiCheatClient> current_handle = 0;
 		EOS_NotificationId message_to_server_notification_id = 0;
 		EOS_AntiCheatClient_AddNotifyMessageToServerOptions bind_options{};
 
 		// Two bind packets are replayed per reconnect and begin_session also binds, so
-		// this has to be idempotent here rather than at either call site. Otherwise each
-		// reconnect stacks another subscription and every server message arrives N times.
+		// this has to be idempotent here rather than at either call site.
 		bool message_to_server_bound = false;
-
-		// Single-flight so two threads cannot both pass the bound check and double bind.
 		bool binding_in_progress = false;
 
-		// Restarting a session is not atomic with the game's own BeginSession: the game
-		// begins on the client and its EAC module starts emitting its opening burst
-		// immediately, while the server is still in EndSession -> BeginSession and has no
-		// interface. Anything arriving in that window used to be dropped, and losing the
-		// opening challenge killed the chain for the rest of the run. Hold it instead and
-		// replay it as soon as the transport is armed again.
+		// The game begins its session on the client while the server is still in
+		// EndSession -> BeginSession with no interface. Anything arriving in that window
+		// used to be dropped, and losing the opening challenge killed the chain.
 		struct held_message {
 			bool outbound;
 			int api_version;
@@ -52,9 +44,7 @@ namespace anticheat_notification {
 		std::mutex held_mutex;
 		std::deque<held_message> held;
 
-		// Only a restart window is expected to use this. The opening burst is the thing
-		// worth keeping and it is large, so the cap has to clear it; 256 truncated the
-		// burst itself and the challenge then never validated.
+		// The opening burst is the thing worth keeping and it is large; 256 truncated it.
 		constexpr size_t MAX_HELD = 1024;
 
 		void hold(bool outbound, int api_version, std::string bytes) {
@@ -63,13 +53,14 @@ namespace anticheat_notification {
 				held.pop_front();
 				PLOGV.printf("Held queue full, dropping the oldest message");
 			}
-			held.push_back({outbound, api_version, std::move(bytes)});
+			held.push_back({ outbound, api_version, std::move(bytes) });
 		}
 
-		void deliver_outbound(EOS_HAntiCheatClient handle, int api_version, std::string& bytes) {
+		void deliver_outbound(int api_version, std::string& bytes) {
 			auto packet = std::make_shared<notify_message_to_server_packet>();
 			packet->options.ApiVersion = api_version;
-			packet->base64_message_data = nullable_string(base64::encode_into<std::string>(bytes.data(), bytes.data() + bytes.size()));
+			packet->base64_message_data = nullable_string(
+				base64::encode_into<std::string>(bytes.data(), bytes.data() + bytes.size()));
 			packet->message_data_size = static_cast<int>(bytes.size());
 			websocket_server::send_packet(packet);
 		}
@@ -82,8 +73,7 @@ namespace anticheat_notification {
 			eos_anticheat::receive_message_from_server(handle, options);
 		}
 
-		// Replays the held traffic against the new session. Order is preserved because a
-		// challenge sequence only validates whole.
+		// Order is preserved because a challenge sequence only validates whole.
 		void flush_held() {
 			std::deque<held_message> batch;
 			{
@@ -105,7 +95,7 @@ namespace anticheat_notification {
 
 			for (auto& message : batch) {
 				if (message.outbound) {
-					deliver_outbound(handle, message.api_version, message.bytes);
+					deliver_outbound(message.api_version, message.bytes);
 				} else {
 					deliver_inbound(handle, message.api_version, message.bytes);
 				}
@@ -131,13 +121,12 @@ namespace anticheat_notification {
 		const auto* bytes = static_cast<const char*>(data->MessageData);
 		std::string payload(bytes, bytes + data->MessageDataSizeBytes);
 
-		const auto handle = current_handle.load();
-		if (handle == 0) {
+		if (current_handle.load() == 0) {
 			hold(true, api_version, std::move(payload));
 			return;
 		}
 
-		deliver_outbound(handle, api_version, payload);
+		deliver_outbound(api_version, payload);
 	}
 
 	void ensure_message_to_server_bound(EOS_HAntiCheatClient handle, int api_version) {
@@ -154,7 +143,7 @@ namespace anticheat_notification {
 			}
 
 			// A replay can land before begin_session supplies an interface, and it always
-			// does on reconnect. That is the normal order, not a problem, so this is verbose.
+			// does on reconnect, so this is verbose.
 			target = current_handle.load();
 			if (target == 0) {
 				PLOGV.printf("Cannot bind AddNotifyMessageToServer yet, no interface");
@@ -184,16 +173,12 @@ namespace anticheat_notification {
 		PLOGD.printf("AntiCheatClient_AddNotifyMessageToServer bound");
 
 		// The transport is armed, so anything held during the restart window can go now.
-		// This used to live only in rebind(), which begin_session does not call, so a
-		// session that got its binding from begin_session stranded the held burst.
 		flush_held();
 	}
 
 	void rebind(int api_version) {
-		// The transport drop clears current_handle, and the replay packets that arrive
-		// before anything re-supplies one carry nothing to identify the interface. Resolve
-		// it here so the replay actually re-arms the transport instead of being dropped on
-		// a zero handle, which is what left a reconnect with no outbound path at all.
+		// The drop clears current_handle and the replay packets carry nothing to identify
+		// the interface, so resolve it here instead of dropping on a zero handle.
 		auto handle = eos_platform::get_anticheat_client_interface();
 		if (handle == 0) {
 			handle = current_handle.load();
@@ -214,7 +199,6 @@ namespace anticheat_notification {
 		{
 			std::lock_guard lock(state_mutex);
 			if (!message_to_server_bound) {
-				// Drop the interface anyway; it is only meaningful while a session is live.
 				current_handle.store(0);
 				return;
 			}
@@ -224,7 +208,6 @@ namespace anticheat_notification {
 
 			message_to_server_notification_id = 0;
 			message_to_server_bound = false;
-			// Holding it lets a late message target the session that just ended.
 			current_handle.store(0);
 		}
 

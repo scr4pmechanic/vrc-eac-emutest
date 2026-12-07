@@ -1,12 +1,15 @@
 #pragma once
 
-#include "handler_registry.h"
+#include <memory>
+
+#include "common/protocol/packet.h"
 
 class packet_handler {
 public:
-	~packet_handler() = default;
+	virtual ~packet_handler() = default;
 
 	virtual void on_connected() = 0;
 
-	virtual handler_registry& get_handler_registry() = 0;
+	// Dispatches one decoded packet. Runs on the worker thread.
+	virtual void handle(std::shared_ptr<packet> packet) = 0;
 };

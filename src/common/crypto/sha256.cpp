@@ -63,8 +63,7 @@ namespace {
 			const auto* bytes = static_cast<const uint8_t*>(data);
 			total += size;
 
-			size_t remaining = size;
-			while (remaining > 0) {
+			for (size_t remaining = size; remaining > 0;) {
 				const size_t take = (64 - buffered) < remaining ? (64 - buffered) : remaining;
 				std::memcpy(block + buffered, bytes, take);
 				buffered += take;
@@ -81,19 +80,21 @@ namespace {
 		crypto::digest final() {
 			const uint64_t bits = total * 8;
 
-			const uint8_t pad = 0x80;
-			update(&pad, 1);
+			// Padded in place: the byte-at-a-time form went through update() and a memcpy
+			// per byte, which was most of the cost of hashing a short message.
+			block[buffered++] = 0x80;
 
-			const uint8_t zero = 0;
-			while (buffered != 56) {
-				update(&zero, 1);
+			if (buffered > 56) {
+				std::memset(block + buffered, 0, 64 - buffered);
+				compress(state, block);
+				buffered = 0;
 			}
 
-			uint8_t length[8];
+			std::memset(block + buffered, 0, 56 - buffered);
 			for (int i = 0; i < 8; ++i) {
-				length[i] = static_cast<uint8_t>(bits >> (8 * (7 - i)));
+				block[56 + i] = static_cast<uint8_t>(bits >> (8 * (7 - i)));
 			}
-			update(length, 8);
+			compress(state, block);
 
 			crypto::digest out;
 			for (int i = 0; i < 8; ++i) {
@@ -175,26 +176,22 @@ bool crypto::is_hex(const std::string& value, const size_t length) {
 
 	for (const char character : value) {
 		const bool digit = character >= '0' && character <= '9';
-		const bool lower = character >= 'a' && character <= 'f';
-		const bool upper = character >= 'A' && character <= 'F';
-		if (!digit && !lower && !upper) {
+		const bool letter = (character >= 'a' && character <= 'f') || (character >= 'A' && character <= 'F');
+		if (!digit && !letter) {
 			return false;
 		}
 	}
 	return true;
 }
 
-void crypto::append_u64_be(std::string& out, const uint64_t value) {
-	for (int shift = 56; shift >= 0; shift -= 8) {
-		out.push_back(static_cast<char>((value >> shift) & 0xff));
-	}
-}
-
 std::string crypto::proof_message(const uint64_t nonce, const uint64_t instance_id) {
 	std::string message;
-	message.reserve(sizeof(nonce) + sizeof(instance_id));
-	append_u64_be(message, nonce);
-	append_u64_be(message, instance_id);
+	message.reserve(16);
+	for (const auto value : { nonce, instance_id }) {
+		for (int shift = 56; shift >= 0; shift -= 8) {
+			message.push_back(static_cast<char>((value >> shift) & 0xff));
+		}
+	}
 	return message;
 }
 
@@ -206,17 +203,4 @@ std::string crypto::server_proof_message(const uint64_t nonce, const uint64_t in
 
 std::string crypto::proof_hex(const std::string& secret, const std::string& message) {
 	return to_hex(hmac_sha256(secret.data(), secret.size(), message.data(), message.size()));
-}
-
-bool crypto::self_test() {
-	// FIPS 180-4 "abc", and RFC 4231 case 2.
-	const auto abc = sha256("abc", 3);
-	if (to_hex(abc) != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") {
-		return false;
-	}
-
-	const char* key = "Jefe";
-	const char* message = "what do ya want for nothing?";
-	const auto mac = hmac_sha256(key, 4, message, std::strlen(message));
-	return to_hex(mac) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
 }

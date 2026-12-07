@@ -1,6 +1,5 @@
-// libhv's hlog.h and plog/Log.h both define LOGD/LOGI/LOGW/LOGE/LOGF with different
-// bodies. Only the PLOG* forms are used here, so the redefinition is harmless, but
-// MSVC warns on each inclusion. Scoped to this file rather than the project.
+// libhv's hlog.h and plog/Log.h both define LOGD/LOGI/... with different bodies. Only the
+// PLOG* forms are used, so the redefinition is harmless but warned on.
 #pragma warning(push)
 #pragma warning(disable : 4005)
 
@@ -19,22 +18,16 @@
 #pragma warning(pop)
 
 namespace {
-	// libhv closes the moment now - last_pong_time exceeds this, with no tolerance, and
-	// the interval is both the ping cadence and the deadline. At 15 s a single late pong
-	// over the tunnel killed a healthy socket ("websocket no pong!" in libhv's log),
-	// which then churned the whole anticheat session on every reconnect. The deadline
-	// has to be loose enough to survive one slow round trip.
+	// libhv closes the moment now - last_pong_time exceeds this, with no tolerance, and it
+	// is also the ping cadence. At 15 s one late pong over the tunnel killed a healthy
+	// socket and churned the whole session.
 	constexpr int PING_INTERVAL_SECONDS = 60;
 
-	// Handlers are drained by one thread and the anticheat chain is bursty but bounded.
-	// Past this the incoming packet is dropped with a warning rather than growing the
-	// queue for the rest of the run.
 	constexpr size_t MAX_PENDING_HANDLERS = 8192;
 
-	// A TLS listener answers well inside this once it is up, but it is not up immediately:
-	// the server generates its RSA certificate before it binds, which costs a few hundred
-	// milliseconds, and the first connect can land inside that window. At 3 s the probe
-	// expired during startup and forced a pointless plaintext fallback on every launch.
+	// The server generates its certificate before it binds, so the first connect can land
+	// inside that window. At 3 s the probe expired during startup and forced a pointless
+	// plaintext fallback on every launch.
 	constexpr auto TLS_PROBE_TIMEOUT = std::chrono::seconds(10);
 	constexpr auto TLS_PROBE_STEP = std::chrono::milliseconds(50);
 }
@@ -46,16 +39,6 @@ void websocket_client::handle_receive(std::string const& msg) {
 
 	if (packet == nullptr) {
 		PLOGE.printf("Packet decoding failed (%zu bytes)", msg.size());
-		return;
-	}
-
-	if (handler == nullptr) {
-		PLOGE.printf("Handler is not available, dropping packet %d", packet->get_id());
-		return;
-	}
-
-	if (!handler->get_handler_registry().try_get_handler(packet->get_id()).has_value()) {
-		PLOGW.printf("No handler registered for packet id %d", packet->get_id());
 		return;
 	}
 
@@ -75,7 +58,7 @@ void websocket_client::worker_loop() {
 		std::shared_ptr<packet> packet;
 		{
 			std::unique_lock lock(queue_mutex);
-			queue_cv.wait(lock, [this]() {
+			queue_cv.wait(lock, [this] {
 				return worker_stopping.load() || !pending_handlers.empty();
 			});
 
@@ -90,15 +73,9 @@ void websocket_client::worker_loop() {
 			pending_handlers.pop_front();
 		}
 
-		const auto handler_func = handler->get_handler_registry().try_get_handler(packet->get_id());
-		if (!handler_func.has_value()) {
-			continue;
-		}
-
-		// A throw escaping into a C callback unwinds through libhv's event loop, so catch
-		// here. This is off the IO thread now, but the loop still must not die.
+		// A throw escaping into a C callback unwinds through libhv's event loop.
 		try {
-			handler_func.value()(packet);
+			handler->handle(packet);
 		} catch (const std::exception& error) {
 			PLOGE.printf("Handler for packet %d threw: %s", packet->get_id(), error.what());
 		} catch (...) {
@@ -112,9 +89,8 @@ void websocket_client::open_address(const std::string& url) {
 	client.open(url.c_str());
 }
 
-// The server publishes the mode it actually serves before it binds, so a mismatch here
-// means the two halves started out of step rather than the listener lying. Retrying the
-// other way costs one connect instead of a session that never comes up.
+// A mismatch here means the two halves started out of step rather than the listener
+// lying, so retrying the other way costs one connect.
 void websocket_client::watch_tls_handshake() {
 	std::thread([this] {
 		const auto deadline = std::chrono::steady_clock::now() + TLS_PROBE_TIMEOUT;
@@ -129,8 +105,6 @@ void websocket_client::watch_tls_handshake() {
 			return;
 		}
 
-		// With plaintext disallowed there is nothing to fall back to, so say so instead
-		// of quietly downgrading.
 		if (!allow_plaintext) {
 			PLOGE.printf("No TLS connection after %lld ms and plaintext is disallowed",
 				static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
@@ -145,66 +119,53 @@ void websocket_client::retry_plain() {
 	PLOGW.printf("No TLS connection after %lld ms, retrying in plaintext",
 		static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(TLS_PROBE_TIMEOUT).count()));
 
-	// close(), not stop(). stop() stops and joins the EventLoopThread and clears its
-	// hloop, and open() afterwards does not start it again: there is no "EventLoopThread
-	// started" line for the retry, and the client is left holding a dead loop and a stale
-	// channel. The next send walks the null channel and faults. close() only drops the
-	// socket and leaves the loop running, so the reopen below has something to run on.
+	// close(), not stop(): stop() joins the EventLoopThread and clears its hloop, and a
+	// following open() does not restart it, so the next send walks a null channel.
 	tls = false;
 	client.close();
 	open_address(plain_address);
 }
 
-void websocket_client::run(std::string const& server_address, int port, const bool use_tls) {
+void websocket_client::run(std::string const& server_address, const int port, const bool use_tls) {
 	tls_address = std::format("wss://{}:{}/", server_address, port);
 	plain_address = std::format("ws://{}:{}/", server_address, port);
 	tls = use_tls;
 	allow_plaintext = use_tls;
 
-	// Started once. A fallback re-opens the socket, it does not start a second drainer.
+	// Started once; a fallback reopens the socket rather than starting a second drainer.
 	if (!worker_started.exchange(true)) {
 		std::thread([this] { worker_loop(); }).detach();
 	}
 
 	// live_connections is raised before on_connected() so nothing queues into a dead
-	// channel, and dropped only when the last socket is gone so the sender holds instead
-	// of discarding. EOS_Initialize opens this socket and returns immediately; the game
-	// calls EOS_Platform_Create microseconds later.
-	//
-	// The lambdas capture `this`, not `&`: the addresses are members and the callbacks
-	// outlive the call.
-	client.onopen = [this]() {
+	// channel, and dropped only when the last socket is gone.
+	client.onopen = [this] {
 		live_connections.fetch_add(1);
 		PLOGD.printf("Connection established");
 		if (handler != nullptr) {
 			handler->on_connected();
 		}
 	};
-	client.onclose = [this]() {
-		// Decrement only if something is actually up. A refused connect attempt delivers
-		// a close without an open, and counting that was what marked the transport down
-		// on every retry while a good socket was still live.
+	client.onclose = [this] {
+		// Decrement only if something is actually up: a refused connect delivers a close
+		// without an open, and counting that marked the transport down on every retry.
 		int current = live_connections.load();
 		while (current > 0 && !live_connections.compare_exchange_weak(current, current - 1)) {
 		}
 
 		if (current <= 0) {
-			// One per retry while the server is down, so verbose.
 			PLOGV.printf("Close for a socket that never opened");
 			return;
 		}
 
 		// libhv reconnects on its own and the replacement can be open before the dying
-		// socket reports its close. Treating every close as a drop left the sender
-		// parked against a live connection and every anticheat message stuck in the
-		// queue, which reads as an anticheat that never comes back.
+		// socket reports its close.
 		if (current - 1 > 0) {
 			PLOGD.printf("Stale connection closed, %d still open", current - 1);
 			return;
 		}
 
-		// Flag only. The server decides whether the session actually survived; the
-		// handshake reply drives the recreate, so a blip it rode out costs nothing.
+		// Flag only: the handshake reply drives the recreate.
 		anticheat_session_lost_on_disconnect();
 		PLOGD.printf("Connection closed");
 	};
@@ -212,16 +173,14 @@ void websocket_client::run(std::string const& server_address, int port, const bo
 		handle_receive(msg);
 	};
 
-	// 3 s was a long time to sit with the anticheat transport down on a localhost
-	// socket. Keep the retry tight; the grace window on the far side absorbs the churn.
+	// Keep the retry tight; the grace window on the far side absorbs the churn.
 	reconn_setting_t reconn;
 	reconn_setting_init(&reconn);
 	reconn.delay_policy = 0;
 	reconn.min_delay = 250;
 	client.setReconnect(&reconn);
 
-	// Keeps the tunnel from going idle-stale. The server runs the same interval, and
-	// both auto-pong, so this is only a deadline on the peer's reply.
+	// Both sides auto-pong, so this is only a deadline on the peer's reply.
 	client.setPingInterval(PING_INTERVAL_SECONDS);
 
 	open_address(tls.load() ? tls_address : plain_address);

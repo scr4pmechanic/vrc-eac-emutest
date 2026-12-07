@@ -18,17 +18,13 @@ class emulator_client {
 	std::string address;
 	int http_port;
 
-	// Issued by the server in the handshake reply and held in memory only, so nothing
-	// here is user-supplied and nothing has to be copied between machines.
+	// Issued by the server in the handshake reply, held in memory only.
 	mutable std::mutex secret_mutex;
 	std::string shared_secret;
 
 	std::string ca_file;
 	hssl_ctx_opt_t ssl_options{};
 
-	// One switch, fixed at construction. tls_enabled is the request, and the client's
-	// own state decides whether plaintext is still allowed: it is not, because tls on
-	// means TLS or nothing.
 	bool tls_enabled = false;
 	bool verify_peer = false;
 
@@ -49,14 +45,12 @@ public:
 		return shared_secret;
 	}
 
-	// Called once when the server issues a session secret.
 	void set_secret(const std::string& value) {
 		std::lock_guard lock(secret_mutex);
 		shared_secret = value;
 	}
 
-	// Called on a proof mismatch, so the next reconnect asks for a fresh one instead of
-	// failing against a stale value forever.
+	// Called on a proof mismatch, so the next reconnect asks for a fresh secret.
 	void clear_secret() {
 		std::lock_guard lock(secret_mutex);
 		shared_secret.clear();
@@ -67,8 +61,7 @@ public:
 		return tls_enabled;
 	}
 
-	// Whether the transport is on TLS right now. Follows the client, so the HTTP endpoint
-	// follows it too.
+	// Whether the transport is on TLS right now; the HTTP endpoint follows it.
 	bool use_tls() const {
 		return client.is_tls();
 	}

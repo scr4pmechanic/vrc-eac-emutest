@@ -19,8 +19,7 @@
 #include "common/protocol/packets/initialize_eos_packet.h"
 #include "common/utils.h"
 
-// Windows.h defines min() and max() as macros, which turn std::min( into std::(
-// and fail to parse. Undefining them is cheaper than parenthesising every use.
+// Windows.h defines min() and max() as macros, which turn std::min( into std::(.
 #undef min
 #undef max
 
@@ -31,22 +30,16 @@ namespace {
 	nullable_string last_product_name;
 	nullable_string last_product_version;
 
-	// EOS_LimitExceeded in the SDK header; eos_general_types.h only carries the codes
-	// this project uses elsewhere.
+	// EOS_LimitExceeded, and the two "ask again" codes, are absent from the local header.
 	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
-
-	// The incomplete shapes, likewise absent from the local header. Everything the
-	// emulator answers synchronously is terminal; only these two mean "ask again".
 	constexpr EOS_EResult RESULT_ALREADY_PENDING = static_cast<EOS_EResult>(16);
 	constexpr EOS_EResult RESULT_OPERATION_PENDING = static_cast<EOS_EResult>(100);
 
-	// Held on a fatal startup error. The console is the fast path; a loader-hosted
-	// launch has none, so the wait has to be timed.
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 }
 
-// Every unimplemented export lands here. Naming the caller is the only way to know
-// which one the game actually wanted, since the export itself is anonymous.
+// Every unimplemented export lands here. Naming the caller is the only way to know which
+// one the game wanted, since the export itself is anonymous.
 EOS_DECLARE_FUNC(void)
 dummy_func() {
 	const auto return_address = reinterpret_cast<uintptr_t>(_ReturnAddress());
@@ -57,8 +50,7 @@ dummy_func() {
 		reinterpret_cast<LPCSTR>(return_address),
 		&module);
 
-	// A call through a JIT or a detached page resolves to no module. Only compute the
-	// offset when there is a base to subtract, otherwise the difference underflows.
+	// A call through a JIT resolves to no module; only subtract a base when there is one.
 	char module_path[MAX_PATH]{};
 	uintptr_t module_offset = 0;
 	if (module != nullptr) {
@@ -91,9 +83,9 @@ void replay_eos_initialize_if_needed() {
 		return;
 	}
 
-	// Replayed on every connect. Re-initializing an already initialized SDK returns
-	// EOS_AlreadyInitialized, which eos::initialize logs and ignores, so this is safe
-	// and it covers the case where the first packet died with the previous transport.
+	// Re-initializing an initialized SDK returns EOS_AlreadyInitialized, which
+	// eos::initialize logs and ignores, so replaying covers a packet lost with the
+	// previous transport.
 	auto packet = std::make_shared<initialize_eos_packet>();
 	packet->api_version = api_version;
 	packet->product_name = product_name;
@@ -109,15 +101,15 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 		return eos_result::InvalidParameters;
 	}
 
-	auto status = emulator_initializer::init();
+	const auto status = emulator_initializer::init();
 	if (status == EmulatorStauts::REQUIRED_CLOSE) {
 		// Not DllMain, so the loader lock is not held here.
 		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 		exit(1);
 	}
 
-	// The game reaches here long after MelonLoader has loaded its plugins, so this is
-	// where the log bridge gets its guaranteed retry.
+	// The game reaches here long after the loader loaded its plugins, so this is the
+	// guaranteed retry for the log bridge.
 	utils::bind_log_bridge();
 
 	auto packet = std::make_shared<initialize_eos_packet>();
@@ -150,13 +142,13 @@ DummyEOS_Platform_GetNetworkStatus(EOS_HPlatform) {
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_Platform_SetApplicationStatus(EOS_HPlatform, int newStatus) {
+DummyEOS_Platform_SetApplicationStatus(EOS_HPlatform, const int newStatus) {
 	PLOG_INFO.printf("EOS_Platform_SetApplicationStatus called: newStatus=%d", newStatus);
 	return EOS_Success;
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
-DummyEOS_Platform_SetNetworkStatus(EOS_HPlatform, EOS_ENetworkStatus newStatus) {
+DummyEOS_Platform_SetNetworkStatus(EOS_HPlatform, const EOS_ENetworkStatus newStatus) {
 	PLOG_INFO.printf("EOS_Platform_SetNetworkStatus called: newStatus=%d", static_cast<int>(newStatus));
 	return EOS_Success;
 }
@@ -208,10 +200,8 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 		return response->result;
 	}
 
-	// The length field is in/out and, per the SDK contract, always carries the size the
-	// caller needs including the terminator - so a too-small buffer can be retried at
-	// the right size instead of guessed at. Never write past capacity, and only
-	// terminate when there is room for the terminator.
+	// The length field is in/out and always carries the size needed including the
+	// terminator, so a too-small buffer can be retried at the right size.
 	const size_t needed = response->buffer.length();
 	const size_t required = needed + 1;
 
@@ -234,7 +224,7 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 
 EOS_DECLARE_FUNC(bool)
 DummyEOS_EResult_IsOperationComplete(const EOS_EResult result) {
-	// Used to answer true for everything, which reported a still-pending call as done.
-	// The emulator answers synchronously, so the pending family is the whole exception.
+	// Used to answer true for everything, which reported a pending call as done. The
+	// emulator answers synchronously, so the pending family is the whole exception.
 	return result != RESULT_ALREADY_PENDING && result != RESULT_OPERATION_PENDING;
 }

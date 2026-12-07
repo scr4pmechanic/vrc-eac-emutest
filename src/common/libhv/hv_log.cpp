@@ -1,4 +1,4 @@
-#include "hv_log.h"
+#include "common/libhv/hv_log.h"
 
 #include <atomic>
 #include <cstring>
@@ -8,7 +8,6 @@
 #include <plog/Log.h>
 
 namespace {
-	// Matched with surrounding spaces, so "WARN" cannot swallow the front of "WARNING".
 	constexpr const char* LEVEL_TOKENS[] = { "VERBOSE", "DEBUG", "INFO", "WARNING", "WARN", "ERROR", "FATAL" };
 
 	plog::Severity severity_of(const int level) {
@@ -28,7 +27,6 @@ namespace {
 		}
 	}
 
-	// Named to keep the [forward_libhv] tag the plog pattern already prints.
 	void forward_libhv(const int level, const char* buf, const int len) {
 		if (buf == nullptr || len <= 0) {
 			return;
@@ -42,9 +40,7 @@ namespace {
 			return;
 		}
 
-		// libhv's default format is "<date> <time> <LEVEL> <message> tid=<n> [<file>:<line>:<func>]".
-		// Everything up to and including the level token is dropped: plog supplies the
-		// timestamp and the severity, and the tid and origin tag stay in the message.
+		// Strip libhv's "<date> <time> <LEVEL> " prefix so plog provides timestamp/severity.
 		const std::string padded = " " + line + " ";
 		std::string message = line;
 		size_t best = std::string::npos;
@@ -60,8 +56,6 @@ namespace {
 		}
 
 		if (matched != nullptr) {
-			// libhv pads the level to a fixed width ("INFO  ", "WARN   "), so the run of
-			// spaces after the token has to go too, not just one separator.
 			const auto start = padded.find_first_not_of(' ', best + std::strlen(matched) + 1);
 			message = start == std::string::npos ? std::string() : padded.substr(start);
 
@@ -74,10 +68,7 @@ namespace {
 			return;
 		}
 
-		// The transport probe greets a TLS listener with a plain request. OpenSSL reports
-		// that as a protocol error and libhv repeats it as a handshake failure, so every
-		// session starts with two errors that are not faults. The repeat is only demoted
-		// when it directly follows, so a real handshake failure still shows as one.
+		// Demote expected handshake noise caused by the plaintext transport probe hitting TLS.
 		static thread_local bool probe_alert = false;
 		auto severity = severity_of(level);
 
@@ -120,9 +111,7 @@ void hv_log::install() {
 		return;
 	}
 
-	// Everything reaches the handler and plog decides, so plog's level is the only one
-	// that filters anything. Replacing the handler is also what keeps libhv from writing
-	// its own rotating file next to the plog one.
+	// Let plog handle filtering and avoid libhv creating its own rotating log file.
 	hlog_set_level(LOG_LEVEL_VERBOSE);
 	hlog_set_handler(forward_libhv);
 }

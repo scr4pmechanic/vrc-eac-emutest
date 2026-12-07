@@ -24,8 +24,6 @@ add_library(EOSSDK-Win64-Shipping SHARED
         handler/handlers/client_packet_handler.cpp
         handler/handlers/client_packet_handler.h
         handler/packet_handler.h
-        handler/handler_registry.cpp
-        handler/handler_registry.h
 
         sock/packet_sender.cpp
         sock/packet_sender.h
@@ -39,6 +37,3 @@ add_library(EOSSDK-Win64-Shipping SHARED
 # Every call below uses the keyword form; mixing plain and keyword on one target is a
 # configure error.
 target_link_libraries(EOSSDK-Win64-Shipping PRIVATE hv_static crashlog)
-
-# The shared objects carry their own OpenSSL define; this is the link side, applied by
-# the hardening function in the root CMakeLists.

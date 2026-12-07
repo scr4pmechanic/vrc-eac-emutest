@@ -11,20 +11,11 @@
 #include "eos_platform_impl.h"
 
 namespace {
-	// Handles are opaque integers the game only ever passes back to us, so fixed
-	// non-null identities are enough. 0 is the SDK's "no interface", so none may be 0.
-	// static_cast, not reinterpret_cast: these are integer typedefs, not pointers.
-	EOS_HPlatform platform_handle() {
-		return static_cast<EOS_HPlatform>(0x28B857C4A60);
-	}
-
-	EOS_HConnect connect_handle() {
-		return static_cast<EOS_HConnect>(0x30A129C4A60);
-	}
-
-	EOS_HAntiCheatClient anticheat_handle() {
-		return static_cast<EOS_HAntiCheatClient>(0x12B139C4A40);
-	}
+	// Handles are opaque integers the game only passes back, so fixed non-null identities
+	// are enough. 0 is the SDK's "no interface".
+	constexpr EOS_HPlatform PLATFORM_HANDLE = static_cast<EOS_HPlatform>(0x28B857C4A60);
+	constexpr EOS_HConnect CONNECT_HANDLE = static_cast<EOS_HConnect>(0x30A129C4A60);
+	constexpr EOS_HAntiCheatClient ANTICHEAT_HANDLE = static_cast<EOS_HAntiCheatClient>(0x12B139C4A40);
 
 	std::mutex platform_state_mutex;
 	bool has_platform_state = false;
@@ -47,18 +38,14 @@ void replay_platform_create_if_needed() {
 		return;
 	}
 
-	// Replayed on every connect. Nothing releases the platform on the Linux side, so
-	// create_platform_handler has to ignore duplicates; the replay is what recovers a
-	// Create whose packet was lost with the previous transport.
-	auto packet = std::make_shared<create_platform_packet>(stored_packet);
-	client->send_packet(packet);
+	// Nothing releases the platform on the Linux side, so create_platform_handler has to
+	// ignore duplicates; the replay recovers a Create lost with the previous transport.
+	client->send_packet(std::make_shared<create_platform_packet>(stored_packet));
 	PLOGI.printf("Replayed EOS_Platform_Create state");
 }
 
 EOS_DECLARE_FUNC(EOS_HPlatform)
 DummyEOS_Platform_Create(EOS_Platform_Options* options) {
-	// The game reaches here long after the loader has loaded its plugins, so this is a
-	// guaranteed point for the log bridge to retry.
 	utils::bind_log_bridge();
 
 	if (options == nullptr) {
@@ -104,7 +91,7 @@ DummyEOS_Platform_Create(EOS_Platform_Options* options) {
 		has_platform_state = true;
 		last_platform_packet = *packet;
 	}
-	return platform_handle();
+	return PLATFORM_HANDLE;
 }
 
 EOS_DECLARE_FUNC(void)
@@ -114,11 +101,11 @@ DummyEOS_Platform_Tick(EOS_HPlatform) {
 EOS_DECLARE_FUNC(EOS_HConnect)
 DummyEOS_Platform_GetConnectInterface(EOS_HPlatform) {
 	PLOG_INFO.printf("EOS_Platform_GetConnectInterface called");
-	return connect_handle();
+	return CONNECT_HANDLE;
 }
 
 EOS_DECLARE_FUNC(EOS_HAntiCheatClient)
 DummyEOS_Platform_GetAntiCheatClientInterface(EOS_HPlatform) {
 	PLOG_INFO.printf("EOS_Platform_GetAntiCheatClientInterface called");
-	return anticheat_handle();
+	return ANTICHEAT_HANDLE;
 }

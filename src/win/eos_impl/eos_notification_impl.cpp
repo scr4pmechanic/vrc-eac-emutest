@@ -12,38 +12,61 @@
 #include "common/eos/eos_login_types.h"
 
 namespace {
-	struct auth_expiration_registration {
-		EOS_NotificationId id;
-		void* client_data;
-		EOS_Connect_OnAuthExpirationCallback notification_fn;
-	};
-
-	struct login_status_registration {
-		EOS_NotificationId id;
-		void* client_data;
-		EOS_Connect_OnLoginStatusChangedCallback notification_fn;
-	};
-
-	struct achievements_unlocked_registration {
-		EOS_NotificationId id;
-		void* client_data;
-		EOS_Achievements_OnAchievementsUnlockedCallback notification_fn;
-	};
-
-	struct achievements_unlocked_v2_registration {
-		EOS_NotificationId id;
-		void* client_data;
-		EOS_Achievements_OnAchievementsUnlockedCallbackV2 notification_fn;
-	};
-
 	std::mutex registrations_mutex;
-	std::vector<auth_expiration_registration> auth_expiration_registrations;
-	std::vector<login_status_registration> login_status_registrations;
-	std::vector<achievements_unlocked_registration> achievements_unlocked_registrations;
-	std::vector<achievements_unlocked_v2_registration> achievements_unlocked_v2_registrations;
 
 	// 0 is the "no notification" sentinel, so start at 1.
 	std::atomic<EOS_NotificationId> next_notification_id = 1;
+
+	// Every list has the same add and remove shape; only the callback type differs.
+	template <typename Fn>
+	struct registration_list {
+		struct entry {
+			EOS_NotificationId id;
+			void* client_data;
+			Fn notification_fn;
+		};
+
+		std::vector<entry> items;
+
+		EOS_NotificationId add(const char* label, void* client_data, const Fn notification_fn) {
+			if (notification_fn == nullptr) {
+				PLOGE.printf("%s called without a callback", label);
+				return 0;
+			}
+
+			const auto id = next_notification_id.fetch_add(1);
+			{
+				std::lock_guard lock(registrations_mutex);
+				items.push_back({ id, client_data, notification_fn });
+			}
+
+			PLOGV.printf("%s registered: id=%llu", label, static_cast<unsigned long long>(id));
+			return id;
+		}
+
+		void remove(const char* label, const EOS_NotificationId id) {
+			std::lock_guard lock(registrations_mutex);
+			const auto removed = std::erase_if(items, [id](const entry& current) {
+				return current.id == id;
+			});
+
+			if (removed > 0) {
+				PLOGV.printf("%s removed: id=%llu", label, static_cast<unsigned long long>(id));
+			} else {
+				PLOGW.printf("%s remove of unknown id: %llu", label, static_cast<unsigned long long>(id));
+			}
+		}
+
+		std::vector<entry> snapshot() {
+			std::lock_guard lock(registrations_mutex);
+			return items;
+		}
+	};
+
+	registration_list<EOS_Connect_OnAuthExpirationCallback> auth_expiration;
+	registration_list<EOS_Connect_OnLoginStatusChangedCallback> login_status;
+	registration_list<EOS_Achievements_OnAchievementsUnlockedCallback> achievements_unlocked;
+	registration_list<EOS_Achievements_OnAchievementsUnlockedCallbackV2> achievements_unlocked_v2;
 
 	// EOS_ProductUserId is an integer handle; %d through a variadic slot truncated it.
 	unsigned long long as_id(EOS_ProductUserId user_id) {
@@ -52,12 +75,7 @@ namespace {
 }
 
 void notify_auth_expiration(EOS_ProductUserId local_user_id) {
-	std::vector<auth_expiration_registration> snapshot;
-	{
-		std::lock_guard lock(registrations_mutex);
-		snapshot = auth_expiration_registrations;
-	}
-
+	auto snapshot = auth_expiration.snapshot();
 	if (snapshot.empty()) {
 		return;
 	}
@@ -79,12 +97,7 @@ void notify_login_status_changed(EOS_ELoginStatus previous_status, EOS_ELoginSta
 		return;
 	}
 
-	std::vector<login_status_registration> snapshot;
-	{
-		std::lock_guard lock(registrations_mutex);
-		snapshot = login_status_registrations;
-	}
-
+	auto snapshot = login_status.snapshot();
 	if (snapshot.empty()) {
 		return;
 	}
@@ -106,125 +119,40 @@ void notify_login_status_changed(EOS_ELoginStatus previous_status, EOS_ELoginSta
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
 DummyEOS_Connect_AddNotifyAuthExpiration(EOS_HConnect, const EOS_Connect_AddNotifyAuthExpirationOptions*, void* ClientData, const EOS_Connect_OnAuthExpirationCallback NotificationFn) {
-	if (NotificationFn == nullptr) {
-		PLOGE.printf("AddNotifyAuthExpiration called without a callback");
-		return 0;
-	}
-
-	const auto id = next_notification_id.fetch_add(1);
-	{
-		std::lock_guard lock(registrations_mutex);
-		auth_expiration_registrations.push_back({id, ClientData, NotificationFn});
-	}
-
-	PLOGV.printf("AddNotifyAuthExpiration registered: id=%llu", static_cast<unsigned long long>(id));
-	return id;
+	return auth_expiration.add("AddNotifyAuthExpiration", ClientData, NotificationFn);
 }
 
 EOS_DECLARE_FUNC(void)
-DummyEOS_Connect_RemoveNotifyAuthExpiration(EOS_HConnect, EOS_NotificationId InId) {
-	std::lock_guard lock(registrations_mutex);
-	for (auto it = auth_expiration_registrations.begin(); it != auth_expiration_registrations.end(); ++it) {
-		if (it->id == InId) {
-			auth_expiration_registrations.erase(it);
-			PLOGV.printf("AddNotifyAuthExpiration removed: id=%llu", static_cast<unsigned long long>(InId));
-			return;
-		}
-	}
-
-	PLOGW.printf("AddNotifyAuthExpiration remove of unknown id: %llu", static_cast<unsigned long long>(InId));
+DummyEOS_Connect_RemoveNotifyAuthExpiration(EOS_HConnect, const EOS_NotificationId InId) {
+	auth_expiration.remove("AddNotifyAuthExpiration", InId);
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
 DummyEOS_Connect_AddNotifyLoginStatusChanged(EOS_HConnect, const EOS_Connect_AddNotifyLoginStatusChangedOptions*, void* ClientData, const EOS_Connect_OnLoginStatusChangedCallback NotificationFn) {
-	if (NotificationFn == nullptr) {
-		PLOGE.printf("AddNotifyLoginStatusChanged called without a callback");
-		return 0;
-	}
-
-	const auto id = next_notification_id.fetch_add(1);
-	{
-		std::lock_guard lock(registrations_mutex);
-		login_status_registrations.push_back({id, ClientData, NotificationFn});
-	}
-
-	PLOGV.printf("AddNotifyLoginStatusChanged registered: id=%llu", static_cast<unsigned long long>(id));
-	return id;
+	return login_status.add("AddNotifyLoginStatusChanged", ClientData, NotificationFn);
 }
 
 EOS_DECLARE_FUNC(void)
-DummyEOS_Connect_RemoveNotifyLoginStatusChanged(EOS_HConnect, EOS_NotificationId InId) {
-	std::lock_guard lock(registrations_mutex);
-	for (auto it = login_status_registrations.begin(); it != login_status_registrations.end(); ++it) {
-		if (it->id == InId) {
-			login_status_registrations.erase(it);
-			PLOGV.printf("AddNotifyLoginStatusChanged removed: id=%llu", static_cast<unsigned long long>(InId));
-			return;
-		}
-	}
-
-	PLOGW.printf("AddNotifyLoginStatusChanged remove of unknown id: %llu", static_cast<unsigned long long>(InId));
+DummyEOS_Connect_RemoveNotifyLoginStatusChanged(EOS_HConnect, const EOS_NotificationId InId) {
+	login_status.remove("AddNotifyLoginStatusChanged", InId);
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
 DummyEOS_Achievements_AddNotifyAchievementsUnlocked(EOS_HAchievements, const EOS_Achievements_AddNotifyAchievementsUnlockedOptions*, void* ClientData, const EOS_Achievements_OnAchievementsUnlockedCallback NotificationFn) {
-	if (NotificationFn == nullptr) {
-		PLOGE.printf("AddNotifyAchievementsUnlocked called without a callback");
-		return 0;
-	}
-
-	const auto id = next_notification_id.fetch_add(1);
-	{
-		std::lock_guard lock(registrations_mutex);
-		achievements_unlocked_registrations.push_back({id, ClientData, NotificationFn});
-	}
-
-	PLOGV.printf("AddNotifyAchievementsUnlocked registered: id=%llu", static_cast<unsigned long long>(id));
-	return id;
+	return achievements_unlocked.add("AddNotifyAchievementsUnlocked", ClientData, NotificationFn);
 }
 
 EOS_DECLARE_FUNC(void)
-DummyEOS_Achievements_RemoveNotifyAchievementsUnlocked(EOS_HAchievements, EOS_NotificationId InId) {
-	std::lock_guard lock(registrations_mutex);
-	for (auto it = achievements_unlocked_registrations.begin(); it != achievements_unlocked_registrations.end(); ++it) {
-		if (it->id == InId) {
-			achievements_unlocked_registrations.erase(it);
-			PLOGV.printf("AddNotifyAchievementsUnlocked removed: id=%llu", static_cast<unsigned long long>(InId));
-			return;
-		}
-	}
-
-	// The two connect removes logged this; this one silently did nothing.
-	PLOGW.printf("AddNotifyAchievementsUnlocked remove of unknown id: %llu", static_cast<unsigned long long>(InId));
+DummyEOS_Achievements_RemoveNotifyAchievementsUnlocked(EOS_HAchievements, const EOS_NotificationId InId) {
+	achievements_unlocked.remove("AddNotifyAchievementsUnlocked", InId);
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
 DummyEOS_Achievements_AddNotifyAchievementsUnlockedV2(EOS_HAchievements, const EOS_Achievements_AddNotifyAchievementsUnlockedV2Options*, void* ClientData, const EOS_Achievements_OnAchievementsUnlockedCallbackV2 NotificationFn) {
-	if (NotificationFn == nullptr) {
-		PLOGE.printf("AddNotifyAchievementsUnlockedV2 called without a callback");
-		return 0;
-	}
-
-	const auto id = next_notification_id.fetch_add(1);
-	{
-		std::lock_guard lock(registrations_mutex);
-		achievements_unlocked_v2_registrations.push_back({id, ClientData, NotificationFn});
-	}
-
-	PLOGV.printf("AddNotifyAchievementsUnlockedV2 registered: id=%llu", static_cast<unsigned long long>(id));
-	return id;
+	return achievements_unlocked_v2.add("AddNotifyAchievementsUnlockedV2", ClientData, NotificationFn);
 }
 
 EOS_DECLARE_FUNC(void)
-DummyEOS_Achievements_RemoveNotifyAchievementsUnlockedV2(EOS_HAchievements, EOS_NotificationId InId) {
-	std::lock_guard lock(registrations_mutex);
-	for (auto it = achievements_unlocked_v2_registrations.begin(); it != achievements_unlocked_v2_registrations.end(); ++it) {
-		if (it->id == InId) {
-			achievements_unlocked_v2_registrations.erase(it);
-			PLOGV.printf("AddNotifyAchievementsUnlockedV2 removed: id=%llu", static_cast<unsigned long long>(InId));
-			return;
-		}
-	}
-
-	PLOGW.printf("AddNotifyAchievementsUnlockedV2 remove of unknown id: %llu", static_cast<unsigned long long>(InId));
+DummyEOS_Achievements_RemoveNotifyAchievementsUnlockedV2(EOS_HAchievements, const EOS_NotificationId InId) {
+	achievements_unlocked_v2.remove("AddNotifyAchievementsUnlockedV2", InId);
 }

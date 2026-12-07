@@ -1,47 +1,35 @@
-#include "log_bridge.h"
+#include "common/pipe/log_bridge.h"
 
 #include <Windows.h>
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
-#include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 
 namespace {
-	// Tight while the loader is still starting, then progressively slower. The plugin
-	// loads well before the game reaches EOS, so the first attempt almost always lands;
-	// the schedule only matters when the plugin is installed but failed to load.
+	// Fast while the loader starts, then backs off to medium and slow retries.
 	constexpr ULONGLONG FAST_RETRY_MS = 250;
 	constexpr ULONGLONG FAST_RETRY_UNTIL_MS = 5000;
 	constexpr ULONGLONG MEDIUM_RETRY_MS = 2000;
 	constexpr ULONGLONG MEDIUM_RETRY_UNTIL_MS = 30000;
 	constexpr ULONGLONG SLOW_RETRY_MS = 5000;
 
-	// One report per reason per interval. A failed open would otherwise repeat four times
-	// a second, and the file already carries the records themselves.
 	constexpr ULONGLONG REPORT_INTERVAL_MS = 60000;
-
-	// Held until the plugin connects. Only reached when the connect fails, since the first
-	// attempt is immediate; past this the oldest go.
 	constexpr size_t MAX_HELD_FRAMES = 2048;
 
-	// Handshake the plugin answers with. A pipe that accepts the connection but does not
-	// answer is a different plugin, or a stale one, and is rejected.
+	// Handshake expected from the plugin to distinguish it from a stale/other pipe.
 	constexpr char GREETING[] = "EACEMU1\n";
 	constexpr size_t GREETING_SIZE = sizeof(GREETING) - 1;
 
-	// Ceiling on one frame, so a runaway format string cannot make the plugin allocate
-	// wildly.
+	// Cap per-frame body size to avoid runaway allocations.
 	constexpr size_t MAX_FRAME_BYTES = 1u << 20;
 
 	enum class state { idle, connected, stopped };
 
-	// Recursive and condition_variable_any because the reporter is invoked while the
-	// lock is held and writes through the sinks.
 	std::recursive_mutex mutex;
 	std::condition_variable_any cv;
 
@@ -61,39 +49,35 @@ namespace {
 	const char* failure = "not attempted";
 	bool started = false;
 
-	std::string to_utf8(const wchar_t* text) {
-		if (text == nullptr || *text == L'\0') {
+	std::string to_utf8(const wchar_t* value) {
+		if (value == nullptr || *value == L'\0') {
 			return {};
 		}
 
-		const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+		const int size = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
 		if (size <= 0) {
 			return {};
 		}
 
-		// size includes the terminator; the buffer is null-terminated past its size, so
-		// writing all of it fits exactly.
+		// `size` includes the null terminator.
 		std::string narrow(static_cast<size_t>(size - 1), '\0');
-		WideCharToMultiByte(CP_UTF8, 0, text, -1, narrow.data(), size, nullptr, nullptr);
+		WideCharToMultiByte(CP_UTF8, 0, value, -1, narrow.data(), size, nullptr, nullptr);
 		return narrow;
 	}
 
-	// uint32 little-endian, which is what BitConverter.ToInt32 expects on the other end.
+	// Little-endian uint32 for BitConverter.ToInt32.
 	void append_length(std::string& out, const uint32_t value) {
-		out.push_back(static_cast<char>(value & 0xFF));
-		out.push_back(static_cast<char>((value >> 8) & 0xFF));
-		out.push_back(static_cast<char>((value >> 16) & 0xFF));
-		out.push_back(static_cast<char>((value >> 24) & 0xFF));
+		for (int shift = 0; shift < 32; shift += 8) {
+			out.push_back(static_cast<char>((value >> shift) & 0xFF));
+		}
 	}
 
-	// Layout: uint32 length, uint8 severity, uint8 function length, function, message.
-	// The length covers everything after itself.
+	// Wire layout: uint32 length, uint8 severity, uint8 func_len, func, message.
 	std::string encode(const plog::Severity severity, const char* function, const std::wstring& message) {
 		const auto level = severity == plog::warning
 			? 1
 			: (severity == plog::error || severity == plog::fatal ? 2 : 0);
 
-		// Already UTF-8: the function name is a compiler literal.
 		std::string name = function != nullptr ? function : "";
 		if (name.size() > 255) {
 			name.resize(255);
@@ -104,11 +88,9 @@ namespace {
 			body.resize(MAX_FRAME_BYTES);
 		}
 
-		const auto length = static_cast<uint32_t>(2 + name.size() + body.size());
-
 		std::string frame;
-		frame.reserve(4 + length);
-		append_length(frame, length);
+		frame.reserve(6 + name.size() + body.size());
+		append_length(frame, static_cast<uint32_t>(2 + name.size() + body.size()));
 		frame.push_back(static_cast<char>(level));
 		frame.push_back(static_cast<char>(name.size()));
 		frame += name;
@@ -117,13 +99,10 @@ namespace {
 	}
 
 	bool write_all(const HANDLE target, const char* data, const size_t size) {
-		size_t sent = 0;
-		while (sent < size) {
+		for (size_t sent = 0; sent < size;) {
 			DWORD written = 0;
-			if (!WriteFile(target, data + sent, static_cast<DWORD>(size - sent), &written, nullptr)) {
-				return false;
-			}
-			if (written == 0) {
+			if (!WriteFile(target, data + sent, static_cast<DWORD>(size - sent), &written, nullptr)
+				|| written == 0) {
 				return false;
 			}
 			sent += written;
@@ -131,7 +110,7 @@ namespace {
 		return true;
 	}
 
-	// Lock held.
+	// Caller holds `mutex`.
 	void report_locked(const bool connected, const char* reason) {
 		if (report_fn == nullptr) {
 			return;
@@ -153,9 +132,9 @@ namespace {
 		report_fn(false, reason);
 	}
 
-	// Lock held.
+	// Caller holds `mutex`.
 	bool connect_locked() {
-		// GENERIC_WRITE only: the pipe is one-way, the plugin never answers.
+		// One-way pipe; plugin does not write back.
 		const HANDLE candidate = CreateFileA(pipe_name.c_str(), GENERIC_WRITE, 0, nullptr,
 			OPEN_EXISTING, 0, nullptr);
 		if (candidate == INVALID_HANDLE_VALUE) {
@@ -177,7 +156,7 @@ namespace {
 		return true;
 	}
 
-	// Lock held.
+	// Caller holds `mutex`.
 	void disconnect_locked(const char* reason) {
 		if (pipe != INVALID_HANDLE_VALUE) {
 			CloseHandle(pipe);
@@ -186,9 +165,6 @@ namespace {
 
 		current = state::idle;
 		failure = reason;
-
-		// A dropped pipe is usually a restart, so go back to the fast cadence rather than
-		// continuing the schedule a long session had already climbed.
 		first_attempt = 0;
 		next_attempt = GetTickCount64() + FAST_RETRY_MS;
 	}
@@ -203,8 +179,7 @@ namespace {
 					continue;
 				}
 
-				// The write happens outside the lock so a slow reader cannot stall the
-				// threads that are logging.
+				// Write outside the lock so a slow reader does not stall logging callers.
 				std::string frame = std::move(queue.front());
 				queue.pop_front();
 				lock.unlock();
@@ -254,11 +229,7 @@ void log_bridge::start() {
 	}
 
 	started = true;
-	// Per process, so two games at once cannot cross their records.
 	pipe_name = "\\\\.\\pipe\\eac-emu-log-" + std::to_string(GetCurrentProcessId());
-
-	// Immediate. The plugin is loaded seconds before the game reaches EOS, so waiting
-	// would only buffer records that then land in one burst under a single timestamp.
 	next_attempt = 0;
 	worker = std::thread(worker_loop);
 }
@@ -285,7 +256,6 @@ void log_bridge::write(const plog::Severity severity, const char* function, cons
 		queue.pop_front();
 	}
 
-	// Only worth a wake while a reader exists. Idle attempts run on their own timer.
 	if (current == state::connected) {
 		cv.notify_one();
 	}

@@ -20,24 +20,22 @@ emulator_client::emulator_client(std::string address, int http_port, std::string
 	instance = this;
 }
 
-void emulator_client::connect(int tcp_port) {
+void emulator_client::connect(const int tcp_port) {
 	sender = std::make_shared<packet_sender>(client);
 	sender->start();
 	std::shared_ptr<packet_handler> handler = std::make_shared<client_packet_handler>(sender);
 	client.set_packet_handler(handler);
 
 	if (tls_available()) {
-		// withTLS() copies the options onto the client and forces the client endpoint.
-		// verify_peer stays 0 when the server's certificate was not copied over, which
-		// keeps the connection encrypted instead of refusing it outright.
+		// withTLS() copies the options and forces the client endpoint. verify_peer stays
+		// 0 when no certificate was copied over, which keeps the connection encrypted.
 		ssl_options.endpoint = HSSL_CLIENT;
 		ssl_options.ca_file = verify_peer ? ca_file.c_str() : nullptr;
 		ssl_options.verify_peer = verify_peer ? 1 : 0;
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
-	// Plaintext is allowed exactly when TLS was not asked for, so a tls install cannot
-	// silently downgrade.
+	// Plaintext is allowed exactly when TLS was not asked for.
 	client.run(address, tcp_port, tls_available());
 }
 
@@ -83,8 +81,12 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 		return nullptr;
 	}
 
-	// The full body is only interesting while tracing a specific call.
-	PLOGD.printf("[HTTP] Response received: %s", json.dump().c_str());
+	// The full body is only interesting while tracing a specific call, and dump() was
+	// being paid for on every response regardless of level.
+	const auto* logger = plog::get();
+	if (logger != nullptr && logger->getMaxSeverity() >= plog::debug) {
+		PLOGD.printf("[HTTP] Response received: %s", json.dump().c_str());
+	}
 
 	const auto response_id = json["id"].get<int>();
 	auto response = session_factory::create_response(static_cast<unsigned char>(response_id));
