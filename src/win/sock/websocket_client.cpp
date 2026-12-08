@@ -18,9 +18,9 @@
 #pragma warning(pop)
 
 namespace {
-	// libhv closes the moment now - last_pong_time passes this, with no tolerance, and it is
-	// also the ping cadence.
-	constexpr int PING_INTERVAL_SECONDS = 60;
+	// Must match the server: libhv closes the moment now - last_pong_time passes this, with
+	// no tolerance, and it is also the ping cadence.
+	constexpr int PING_INTERVAL_SECONDS = 30;
 
 	constexpr size_t MAX_PENDING_HANDLERS = 8192;
 
@@ -122,11 +122,11 @@ void websocket_client::retry_plain() {
 	open_address(plain_address);
 }
 
-void websocket_client::run(std::string const& server_address, const int port, const bool use_tls) {
+void websocket_client::run(std::string const& server_address, const int port, const bool use_tls, const bool plaintext_ok) {
 	tls_address = std::format("wss://{}:{}/", server_address, port);
 	plain_address = std::format("ws://{}:{}/", server_address, port);
 	tls = use_tls;
-	allow_plaintext = use_tls;
+	allow_plaintext = plaintext_ok;
 
 	if (!worker_started.exchange(true)) {
 		std::thread([this] { worker_loop(); }).detach();

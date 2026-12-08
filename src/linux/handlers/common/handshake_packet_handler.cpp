@@ -7,6 +7,7 @@
 
 #include "common/crypto/sha256.h"
 #include "common/protocol/packets/handshake_packet.h"
+#include "common/tls/self_signed_cert.h"
 
 #include "../../bootstrapper.h"
 #include "../../eos/eos_anticheat.h"
@@ -32,10 +33,6 @@ namespace {
 
 void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 	const auto handshake = std::static_pointer_cast<handshake_packet>(packet);
-	if (handshake == nullptr) {
-		PLOGE.printf("Handshake packet could not be cast");
-		return;
-	}
 
 	// The new-process branch runs first and tears down, which also clears the secret.
 	// Authenticating before it would issue a value that the teardown then wipes.
@@ -77,6 +74,10 @@ void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 
 		handshake->server_proof = make_server_proof(secret, handshake->client_nonce, handshake->instance_id);
 	}
+
+	// Sent on every reply, so the client can tell the listener it started with from the one
+	// it is talking to now.
+	handshake->server_fingerprint = tls::fingerprint(bootstrapper::material);
 
 	PLOGD.printf("Handshake packet: timestamp=%lld generation=%u alive=%u",
 		handshake->timestamp, handshake->generation, handshake->session_alive);

@@ -6,8 +6,8 @@
 #include <vector>
 
 namespace bootstrapper {
-	inline int tcp_port = 0;
-	inline int http_port = 0;
+	inline int tcp_port;
+	inline int http_port;
 
 	inline std::string bind_address;
 	inline std::vector<std::string> cert_names;
@@ -31,8 +31,6 @@ namespace bootstrapper {
 	// Generates the pair on first use and blocks any second caller. Keygen is slow, so
 	// this runs on a listener thread, never under the loader lock.
 	void ensure_certificate();
-
-	void publish_tls_state(const std::string& directory, bool active);
 
 	void rotate_secret();
 	void clear_secret();

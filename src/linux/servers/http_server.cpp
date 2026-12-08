@@ -16,6 +16,9 @@
 #include "../bootstrapper.h"
 
 namespace {
+	// One client, and every request is a short POST.
+	constexpr int LISTENER_THREADS = 2;
+
 	// status_code is http_status, an enum; a bare int does not convert.
 	int fail(HttpResponse* resp, const int status, const char* reason) {
 		PLOGE.printf("Request failed: %s", reason);
@@ -27,7 +30,14 @@ namespace {
 void http_server::init() {
 	bootstrapper::ensure_certificate();
 
+	// /task carries the VRChat auth token, so tls on means TLS or nothing here.
+	const bool tls = bootstrapper::tls_requested && !bootstrapper::material.cert_pem.empty();
+	if (bootstrapper::tls_requested && !tls) {
+		PLOGF.printf("HTTP task endpoint: no certificate is available");
+	}
+
 	HttpService router;
+
 	router.POST("/task", [](HttpRequest* req, HttpResponse* resp) {
 		// A throw here kills the handler thread with nothing logged.
 		nlohmann::json json;
@@ -71,16 +81,6 @@ void http_server::init() {
 		}
 	});
 
-	// /task carries the VRChat auth token, so tls on means TLS or nothing here.
-	bool tls = bootstrapper::tls_requested && !bootstrapper::material.cert_pem.empty();
-	if (bootstrapper::tls_requested && !tls) {
-		PLOGF.printf("HTTP task endpoint: no certificate is available");
-	}
-
-	// Published before the port is reachable, so the client never reads a mode this
-	// listener is not serving.
-	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
-
 	// One run() per attempt on a fresh server: stop() deletes the private data and leaves
 	// listenfd set, so a reused object re-listens on closed descriptors.
 	for (int attempt = 0; attempt < 2; ++attempt) {
@@ -88,15 +88,13 @@ void http_server::init() {
 
 		const auto host = bootstrapper::bind_address;
 		server.setHost(host.c_str());
-		server.setThreadNum(4);
+		server.setThreadNum(LISTENER_THREADS);
 
 		hssl_ctx_t context = nullptr;
 		if (tls) {
 			context = static_cast<hssl_ctx_t>(tls::server_context(bootstrapper::material));
 			if (context == nullptr) {
 				PLOGF.printf("TLS context failed for HTTP, listening in plaintext");
-				tls = false;
-				bootstrapper::publish_tls_state(bootstrapper::directory, false);
 			}
 		}
 

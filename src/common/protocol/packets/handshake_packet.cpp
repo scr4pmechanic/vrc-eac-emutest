@@ -8,6 +8,9 @@ void handshake_packet::encode(write_stream &stream) {
     stream.write_as<uint64_t>(client_nonce);
     stream.write_string(nullable_string(client_proof));
     stream.write_string(nullable_string(server_proof));
+
+    // Appended last so a frame from an older build still decodes to empty strings.
+    stream.write_string(nullable_string(server_fingerprint));
 }
 
 void handshake_packet::decode(read_stream &stream) {
@@ -28,6 +31,11 @@ void handshake_packet::decode(read_stream &stream) {
     const auto server = stream.read_string();
     if (!server.is_null()) {
         server_proof = server.c_str();
+    }
+
+    const auto fingerprint = stream.read_string();
+    if (!fingerprint.is_null()) {
+        server_fingerprint = fingerprint.c_str();
     }
 }
 

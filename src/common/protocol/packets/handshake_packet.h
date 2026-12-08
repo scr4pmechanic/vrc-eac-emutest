@@ -30,6 +30,12 @@ public:
     std::string client_proof;
     std::string server_proof;
 
+    // Reply-only, hex SHA-256 of the certificate the listener is serving. The certificate
+    // never touches the disk, so this is the only way the client can learn it. It is
+    // stable for the life of the server process, so a change between reconnects means a
+    // different peer rather than a rotation.
+    std::string server_fingerprint;
+
     void encode(write_stream& stream) override;
 
     void decode(read_stream& stream) override;

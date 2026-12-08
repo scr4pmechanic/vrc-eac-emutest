@@ -47,6 +47,10 @@ namespace {
 	// the bind decision. A listener is one mode for its whole life.
 	std::atomic<bool> serving_tls = false;
 
+	// One client, bursty but bounded: two loops cover the IO and the burst without eight
+	// threads' worth of hloop bookkeeping per listener.
+	constexpr int LISTENER_THREADS = 2;
+
 	// VRChat raised the accepted heartbeat floor from ~167 ms to 250 ms and drops anything
 	// faster as "unusual client behavior", so a lone heartbeat is held.
 	constexpr auto ANTICHEAT_MIN_INTERVAL = std::chrono::milliseconds(250);
@@ -62,8 +66,9 @@ namespace {
 	constexpr auto LISTEN_RETRY_DELAY = std::chrono::seconds(1);
 
 	// libhv closes the moment now - last_pong_time passes this, with no tolerance, and it is
-	// also the ping cadence.
-	constexpr int PING_INTERVAL_MS = 60000;
+	// also the ping cadence. 15 s killed healthy connections over the tunnel; 30 s detects a
+	// dead process in about half the time 60 s did without going near that range.
+	constexpr int PING_INTERVAL_MS = 30000;
 
 	// Guarded by send_mutex.
 	struct pacing_state {
@@ -154,7 +159,8 @@ namespace {
 		}
 
 		if (!decoded) {
-			PLOGF.printf("Invalid packet retrieved");
+			// One malformed frame is not fatal to the process, so error rather than fatal.
+			PLOGE.printf("Invalid packet retrieved");
 			return;
 		}
 
@@ -243,8 +249,6 @@ void websocket_server::run_server(int port) {
 		PLOGF.printf("tls is on but no certificate is available");
 	}
 
-	bootstrapper::publish_tls_state(bootstrapper::directory, tls);
-
 	for (int attempt = 0; attempt < 2 && !stopping.load(); ++attempt) {
 		hv::WebSocketService service;
 		service.ping_interval = PING_INTERVAL_MS;
@@ -258,7 +262,7 @@ void websocket_server::run_server(int port) {
 		// network.
 		const auto host = bootstrapper::bind_address;
 		server->setHost(host.c_str());
-		server->setThreadNum(4);
+		server->setThreadNum(LISTENER_THREADS);
 
 		// A fresh context per attempt: the listener owns and frees it.
 		hssl_ctx_t context = nullptr;
@@ -267,7 +271,6 @@ void websocket_server::run_server(int port) {
 			if (context == nullptr) {
 				PLOGF.printf("TLS context failed, listening in plaintext");
 				tls = false;
-				bootstrapper::publish_tls_state(bootstrapper::directory, false);
 			}
 		}
 

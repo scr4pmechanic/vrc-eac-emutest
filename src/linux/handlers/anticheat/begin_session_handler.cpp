@@ -18,18 +18,14 @@ namespace {
 		return options;
 	}
 
-	// Connection generation of the last BeginSession we handled. A BeginSession that
-	// opens a new generation is either the client replaying after a transport drop or
-	// the game asking again while the previous session is still live on this side.
+	// Connection generation of the last BeginSession we handled. A begin that arrives on a
+	// new generation is either the client replaying after a transport drop or the game
+	// asking again while the previous session is still live on this side.
 	uint32_t last_begin_generation = 0;
 }
 
 void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	auto begin_session = std::static_pointer_cast<begin_session_packet>(packet);
-	if (begin_session == nullptr) {
-		PLOGE.printf("Empty begin-session packet");
-		return;
-	}
 
 	// EOS_HAntiCheatClient is an integer handle; 0 is "no interface".
 	const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
@@ -44,22 +40,22 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	options.Mode = begin_session->mode;
 
 	const auto generation = websocket_server::connection_generation();
-	const bool first_on_connection = generation != last_begin_generation;
+	const bool same_connection = generation == last_begin_generation;
 	last_begin_generation = generation;
 
-	if (first_on_connection) {
-		PLOGI.printf("BeginSession on a fresh connection, restarting the AntiCheat session");
+	// A transport drop bumps the generation and leaves the local session stale, so only a
+	// begin on the same connection can ride an existing session. A world switch ends first
+	// and arrives here with nothing active, falling through to a plain begin.
+	if (same_connection && eos_anticheat::is_session_active()) {
+		websocket_server::note_session_boundary();
+		PLOGI.printf("BeginSession on a live session, keeping it");
+		return;
 	}
 
-	// Both cases fall through to the same end-then-begin. A world switch already ended
-	// the session before getting here, so the guard is false and the begin runs straight
-	// away. A reconnect leaves the session live, but the EAC backend dropped the socket
-	// with it, so the local session is stale: keeping it leaves the two halves on
-	// different challenge state and the chain dies after a single message. Replace it.
-	//
-	// An EndSession with nothing running only returns NotConfigured, so check first
-	// instead of calling it blind.
+	// Stale after a reconnect: replace it, or the two halves end up on different challenge
+	// state and the chain dies after a single message.
 	if (eos_anticheat::is_session_active()) {
+		PLOGI.printf("BeginSession after a reconnect, replacing the stale session");
 		const auto end_result = eos_anticheat::end_session(anticheat_interface, make_end_options());
 		if (end_result != EOS_Success) {
 			PLOGD.printf("Pre-begin EndSession returned %d", end_result);

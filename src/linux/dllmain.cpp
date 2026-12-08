@@ -150,8 +150,10 @@ namespace {
 	void create_default_config() {
 		const auto path = config_path();
 
+		// Loopback by default: /task carries the VRChat auth token. A remote client needs
+		// bind set to its own address or 0.0.0.0.
 		nlohmann::json json;
-		json["bind"] = "0.0.0.0";
+		json["bind"] = "127.0.0.1";
 		json["names"] = nlohmann::json::array();
 		json["tcp"] = 7777;
 		json["http"] = 7778;
@@ -166,7 +168,7 @@ namespace {
 		}
 
 		PLOGI.printf("Wrote a starter config to %s, using it for this launch", path.c_str());
-		PLOGW.printf("bind=0.0.0.0 serves every interface; set 127.0.0.1 to restrict it to this host");
+		PLOGW.printf("bind=127.0.0.1 serves this host only; set it to an address or 0.0.0.0 for a remote client");
 		PLOGW.printf("tls on means TLS only; list the address the client dials in names, or its certificate will not match");
 	}
 }

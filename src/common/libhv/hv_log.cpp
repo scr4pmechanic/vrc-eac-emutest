@@ -10,6 +10,17 @@
 namespace {
 	constexpr const char* LEVEL_TOKENS[] = { "VERBOSE", "DEBUG", "INFO", "WARNING", "WARN", "ERROR", "FATAL" };
 
+	// libhv logs its loop bookkeeping and every HTTP completion at info. With one client that
+	// is two dozen lines per launch and one line per /task.
+	constexpr const char* QUIET[] = {
+		"hloop_new",
+		"hloop_run",
+		"hloop_stop",
+		"hloop_free",
+		"EventLoop",
+		"]=>[",
+	};
+
 	plog::Severity severity_of(const int level) {
 		switch (level) {
 		case LOG_LEVEL_VERBOSE:
@@ -68,21 +79,29 @@ namespace {
 			return;
 		}
 
-		// Demote expected handshake noise caused by the plaintext transport probe hitting TLS.
+		// The transport probe opens a plaintext request against the TLS port, so every
+		// session starts with an OpenSSL protocol error and libhv's repeat of it. Neither is
+		// a fault; drop both rather than printing a pair of errors per launch.
 		static thread_local bool probe_alert = false;
-		auto severity = severity_of(level);
 
 		if (message.find("SSL routines::http request") != std::string::npos) {
-			severity = plog::info;
 			probe_alert = true;
-		} else if (probe_alert && message.find("tls server handshake failed") != std::string::npos) {
-			severity = plog::info;
-			probe_alert = false;
-		} else {
-			probe_alert = false;
+			return;
 		}
 
-		switch (severity) {
+		if (probe_alert && message.find("tls server handshake failed") != std::string::npos) {
+			probe_alert = false;
+			return;
+		}
+		probe_alert = false;
+
+		for (const char* quiet : QUIET) {
+			if (message.find(quiet) != std::string::npos) {
+				return;
+			}
+		}
+
+		switch (severity_of(level)) {
 		case plog::verbose:
 			PLOGV.printf("%s", message.c_str());
 			break;

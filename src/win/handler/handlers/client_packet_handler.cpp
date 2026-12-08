@@ -156,6 +156,21 @@ void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {
 		return;
 	}
 
+	// The certificate is regenerated per process and never written down, so this is the
+	// only description of the peer the client ever gets. It is stable for the life of the
+	// server, so a change mid-run is a different peer, not a rotation.
+	const auto known = instance->fingerprint();
+	if (handshake->server_fingerprint.empty()) {
+		PLOGW.printf("The server sent no certificate fingerprint");
+	} else if (known.empty()) {
+		instance->set_fingerprint(handshake->server_fingerprint);
+		PLOGD.printf("Server certificate sha256=%s", handshake->server_fingerprint.c_str());
+	} else if (known != handshake->server_fingerprint) {
+		PLOGE.printf("Server certificate changed mid-run: was=%s now=%s",
+			known.c_str(), handshake->server_fingerprint.c_str());
+		instance->clear_secret();
+	}
+
 	const auto secret = instance->secret();
 	if (secret.empty()) {
 		// The reply carries the secret only when the client sent no proof, so the two

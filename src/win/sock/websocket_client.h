@@ -34,8 +34,9 @@ class websocket_client {
 	std::atomic<bool> tls = false;
 	std::atomic<bool> stopped = false;
 
-	// False when the install refuses plaintext.
-	bool allow_plaintext = true;
+	// Whether a failed TLS attempt may reopen in plaintext. Only true when the probe could
+	// not tell the two apart.
+	bool allow_plaintext = false;
 
 	void handle_receive(std::string const& msg);
 	void worker_loop();
@@ -46,7 +47,9 @@ class websocket_client {
 	void retry_plain();
 
 public:
-	void run(std::string const& server_address, int port, bool use_tls);
+	// use_tls picks the scheme. plaintext_ok only matters when use_tls is set and decides
+	// whether a timeout falls back.
+	void run(std::string const& server_address, int port, bool use_tls, bool plaintext_ok);
 	void stop();
 
 	void set_packet_handler(std::shared_ptr<packet_handler> handler);

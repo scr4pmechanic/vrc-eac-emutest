@@ -13,10 +13,10 @@
 #include "sock/packet_sender.h"
 
 emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
-	bool use_tls, bool verify)
+	bool use_tls, bool verify, bool allow_plaintext)
 	: address(std::move(address)), http_port(http_port),
 	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)), client(),
-	  tls_enabled(use_tls), verify_peer(verify) {
+	  tls_enabled(use_tls), verify_peer(verify), plaintext_allowed(allow_plaintext) {
 	instance = this;
 }
 
@@ -28,14 +28,14 @@ void emulator_client::connect(const int tcp_port) {
 
 	if (tls_available()) {
 		// withTLS() copies the options and forces the client endpoint. verify_peer stays 0
-		// when no certificate was copied over, which keeps the connection encrypted.
+		// because the certificate is pinned by fingerprint instead.
 		ssl_options.endpoint = HSSL_CLIENT;
 		ssl_options.ca_file = verify_peer ? ca_file.c_str() : nullptr;
 		ssl_options.verify_peer = verify_peer ? 1 : 0;
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
-	client.run(address, tcp_port, tls_available());
+	client.run(address, tcp_port, tls_available(), plaintext_allowed);
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {

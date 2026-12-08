@@ -1,3 +1,9 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
 #include "bootstrapper.h"
 
 #include <MinHook.h>
@@ -5,6 +11,7 @@
 #include <common/utils.h>
 #include <plog/Log.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -29,7 +36,10 @@ namespace {
 
 	constexpr DWORD FRAME_MS = 1000 / 30;
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
-	constexpr auto CLIENT_GRACE = std::chrono::seconds(10);
+
+	// Long enough to cover a relaunch, which measured 12 s from close to reconnect here.
+	// Shorter than that released the platform and forced a full re-create for nothing.
+	constexpr auto CLIENT_GRACE = std::chrono::seconds(20);
 
 	// A new client process handshakes milliseconds after the replay that already built the
 	// platform; rebuilding it is a full EOS re-create per launch.
@@ -58,8 +68,32 @@ namespace {
 		return secret;
 	}
 
-	std::string tls_state_path(const std::string& directory) {
-		return directory + "\\eac-emu.tls";
+	// The bind address is what the client dials, so a wildcard bind says nothing about which
+	// name belongs in the SAN. The host's own IPv4s do.
+	void add_local_addresses(std::vector<std::string>& hosts) {
+		char name[256]{};
+		if (gethostname(name, sizeof(name)) != 0) {
+			return;
+		}
+
+		addrinfo* result = nullptr;
+		if (getaddrinfo(name, nullptr, nullptr, &result) != 0) {
+			return;
+		}
+
+		for (auto* entry = result; entry != nullptr; entry = entry->ai_next) {
+			if (entry->ai_family != AF_INET) {
+				continue;
+			}
+
+			char text[INET_ADDRSTRLEN]{};
+			const auto* address = reinterpret_cast<const sockaddr_in*>(entry->ai_addr);
+			if (InetNtopA(AF_INET, &address->sin_addr, text, sizeof(text)) != nullptr) {
+				hosts.emplace_back(text);
+			}
+		}
+
+		freeaddrinfo(result);
 	}
 }
 
@@ -91,18 +125,8 @@ std::string bootstrapper::current_secret() {
 	return bootstrapper::secret;
 }
 
-void bootstrapper::publish_tls_state(const std::string& directory, const bool active) {
-	// A two-byte flag, not material: a client elsewhere decides from its own client.json.
-	std::lock_guard lock(publish_mutex);
-	if (!utils::write_file(tls_state_path(directory), active ? "1\n" : "0\n")) {
-		PLOGE.printf("Could not write %s", tls_state_path(directory).c_str());
-	}
-}
-
 void bootstrapper::prepare_identity(const std::string& directory) {
 	bootstrapper::directory = directory;
-
-	DeleteFileW(utils::to_wide(tls_state_path(directory)).c_str());
 
 	const auto path = directory + "\\server.json";
 	const auto text = utils::read_file(path);
@@ -185,11 +209,6 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 	}
 	bootstrapper::strict_hook = config["strict_hook"].get<bool>();
 
-	// Nothing is adopted from disk: the pair is built per process by the listener.
-	if (!bootstrapper::tls_requested) {
-		publish_tls_state(directory, false);
-	}
-
 	if (dirty && !utils::write_file(path, config.dump(4))) {
 		PLOGE.printf("Could not write %s", path.c_str());
 	}
@@ -199,11 +218,6 @@ void bootstrapper::prepare_identity(const std::string& directory) {
 		bootstrapper::cert_names.size(),
 		bootstrapper::tls_requested ? 1 : 0,
 		bootstrapper::strict_hook ? 1 : 0);
-
-	if (bootstrapper::tls_requested && bootstrapper::cert_names.empty()) {
-		PLOGW.printf("names is empty, the certificate only covers localhost; "
-			"list the address clients dial in names to make the SAN meaningful");
-	}
 }
 
 void bootstrapper::ensure_certificate() {
@@ -226,21 +240,26 @@ void bootstrapper::ensure_certificate() {
 	std::vector<std::string> hosts;
 	if (!bootstrapper::bind_address.empty() && bootstrapper::bind_address != "0.0.0.0") {
 		hosts.push_back(bootstrapper::bind_address);
+	} else {
+		add_local_addresses(hosts);
 	}
 	hosts.insert(hosts.end(), bootstrapper::cert_names.begin(), bootstrapper::cert_names.end());
 	hosts.push_back("localhost");
 	hosts.push_back("127.0.0.1");
 
+	std::sort(hosts.begin(), hosts.end());
+	hosts.erase(std::unique(hosts.begin(), hosts.end()), hosts.end());
+
 	if (!tls::generate(hosts, bootstrapper::material)) {
 		PLOGF.printf("The certificate could not be produced");
 		bootstrapper::material.cert_pem.clear();
 		bootstrapper::material.key_pem.clear();
-		publish_tls_state(bootstrapper::directory, false);
 		return;
 	}
 
 	// Printed so two machines can be compared by eye; nothing verifies the certificate.
-	PLOGI.printf("Ephemeral certificate ready, sha256=%s", tls::fingerprint(bootstrapper::material).c_str());
+	PLOGI.printf("Ephemeral certificate ready, %zu name(s), sha256=%s",
+		hosts.size(), tls::fingerprint(bootstrapper::material).c_str());
 }
 
 void bootstrapper::teardown_eos() {

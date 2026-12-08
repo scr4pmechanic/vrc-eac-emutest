@@ -121,12 +121,10 @@ EmulatorStauts emulator_initializer::init() {
 		PLOGW.printf("client.json still holds the placeholder address, connect will fail");
 	}
 
-	// The server writes eac-emu.tls next to itself, which a client on another machine
-	// never sees, so the mode is probed instead.
-	std::string ca_file;
-	const bool verify = false;
-
+	// The mode is probed rather than read from disk. An inconclusive probe falls back to
+	// client.json, and only then is a plaintext retry still worth allowing.
 	bool use_tls = true;
+	bool plaintext_allowed = false;
 	switch (transport::probe(address, http_port)) {
 	case transport::kind::tls:
 		PLOGI.printf("Server on %s:%d answered over TLS, connecting with TLS", address.c_str(), http_port);
@@ -136,12 +134,18 @@ EmulatorStauts emulator_initializer::init() {
 		use_tls = false;
 		break;
 	default:
-		PLOGW.printf("Could not tell how %s:%d is served, trying TLS first", address.c_str(), http_port);
+		use_tls = utils::read_bool(json, "tls", true);
+		plaintext_allowed = true;
+		PLOGW.printf("Could not tell how %s:%d is served, using tls=%d from client.json",
+			address.c_str(), http_port, use_tls ? 1 : 0);
 		break;
 	}
 
-	// The secret is issued by the server in the handshake and lives only in memory.
-	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify);
+	// The secret and the certificate fingerprint both arrive in the handshake reply.
+	std::string ca_file;
+	const bool verify = false;
+
+	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify, plaintext_allowed);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }
