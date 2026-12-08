@@ -164,10 +164,13 @@ if(NOT EXISTS "${openssl_source_SOURCE_DIR}/Configure")
         "${openssl_source_SOURCE_DIR} does not look like an OpenSSL source tree (no Configure).")
 endif()
 
+# libhv runs find_package(OpenSSL) at configure time, when nothing has been built yet, so
+# the lookup validates against a directory that is still empty and resolves nothing. Stage
+# the public headers into the install prefix now: it costs one directory copy, it lets the
+# lookup succeed, and the build install step overwrites them with the same files later.
+file(COPY "${openssl_source_SOURCE_DIR}/include/openssl" DESTINATION "${_openssl_install}/include")
+
 # ---- Parallel Build Helper (jom / Ninja / Multi-core cl.exe) ----------------
-# Standard nmake is strictly single-threaded, which makes OpenSSL take 5-10+ minutes.
-# 1. Prefer jom if installed (or auto-download it) for true parallel Makefile execution.
-# 2. Fall back to injecting /MP into CL environment variable so MSVC compiles multiple files per batch.
 option(EOSEMULATOR_DOWNLOAD_JOM "Download jom for parallel OpenSSL builds on Windows" ON)
 find_program(EOSEMULATOR_JOM NAMES jom jom.exe
     HINTS "${CMAKE_BINARY_DIR}/jom" "C:/Qt/Tools/QtCreator/bin/jom" "C:/Qt/Tools/QtCreator/bin")
@@ -190,6 +193,20 @@ if(NOT EOSEMULATOR_JOM AND EOSEMULATOR_DOWNLOAD_JOM)
     endif()
 endif()
 
+# ---- Dead-code granularity --------------------------------------------------
+# /Gy puts every function in its own COMDAT and /Gw does the same for data, which is what
+# lets the final /OPT:REF discard the libcrypto/libssl code nothing calls. Without them the
+# linker can only drop whole objects, so one referenced symbol keeps an entire file alive.
+# /Z7 keeps the debug stream in the object so no PDB is written into the source tree.
+set(_openssl_cl_extra "/Gy /Gw /Z7")
+
+# /GL goes further: the linker sees IL for the whole archive and eliminates across objects
+# rather than within them. Costs link time and is occasionally fussy, so it is a switch.
+option(EOSEMULATOR_OPENSSL_LTCG "Compile OpenSSL with /GL for whole-program elimination" ON)
+if(EOSEMULATOR_OPENSSL_LTCG)
+    list(APPEND _openssl_cl_extra /GL)
+endif()
+
 function(_openssl_write_step name body)
     set(path "${CMAKE_BINARY_DIR}/openssl-${name}.bat")
     file(WRITE "${path}"
@@ -197,7 +214,7 @@ function(_openssl_write_step name body)
         "setlocal\r\n"
         "call \"${_vcvars}\" >nul || (echo [openssl] vcvars64 failed & exit /b 1)\r\n"
         "cd /d \"${openssl_source_SOURCE_DIR}\" || (echo [openssl] cd failed & exit /b 1)\r\n"
-        "set \"CL=/FS /MP %CL%\"\r\n"
+        "set \"CL=/FS /MP ${_openssl_cl_extra} %CL%\"\r\n"
         "${body}\r\n"
         "set _openssl_rc=%ERRORLEVEL%\r\n"
         "exit /b %_openssl_rc%\r\n")
@@ -205,6 +222,9 @@ function(_openssl_write_step name body)
 endfunction()
 
 _openssl_write_step(configure "\"${EOSEMULATOR_PERL}\" %*")
+# `nmake clean` on a Makefile that does not exist yet is expected to fail; the caller
+# ignores the status.
+_openssl_write_step(clean "if exist Makefile (nmake /nologo clean)")
 
 if(EOSEMULATOR_JOM)
     message(STATUS "Using jom at ${EOSEMULATOR_JOM} for parallel OpenSSL build")
@@ -218,23 +238,73 @@ endif()
 _openssl_write_step(install "nmake /nologo install_dev")
 
 # ---- Configure OpenSSL (Aggressively Trimmed) -------------------------------
-# Disables unused algorithms (SM2, SM3, SM4, SLH-DSA, ML-DSA, ML-KEM, Whirlpool,
-# Camellia, SEED, ARIA, Blowfish, CAST, DES, RC2, RC4, MD2, MD4, RMD160, TS, CMS,
-# OCSP, CT, SRP, GOST, etc.) to cut OpenSSL build time by ~50-60%.
+# The transport is TLS over TCP for a local WebSocket listener. Everything below that is
+# not on that path is compiled out entirely rather than linked and discarded:
+#
+#   no-quic no-dtls no-dgram no-srtp   no QUIC/H3 stack, no datagram TLS, no SRTP profile
+#   no-engine no-dso no-module         no provider/ENGINE loading, no DSO module support
+#   no-async no-ssl-trace no-ui-console no ASYNC job machinery, no trace text, no prompts
+#   no-dsa no-dh no-psk no-srp         no key exchange families the client cannot offer
+#   no-err no-filenames                no error string table, no source file names in errors
+#   no-asm                             C fallbacks only, no nasm dependency
+#   no-legacy no-comp no-ssl3          no legacy provider, no compression, no SSLv3
+#   no-weak-ssl-ciphers no-autoload-config no-multiblock
+#   no-sm2 no-sm3 no-sm4 no-whirlpool no-camellia no-seed no-aria
+#   no-bf no-cast no-des no-rc2 no-rc4 no-md2 no-md4 no-rmd160 no-idea no-mdc2 no-rc5
+#   no-cms no-ts no-ocsp no-ct no-gost no-nextprotoneg no-ec2m no-capieng
+#   no-ml-dsa no-ml-kem no-slh-dsa     no post-quantum algorithms
+#
+# no-err and no-dh are the only ones with a behavioural cost: errors become numeric codes
+# rather than strings, and a client that only offers finite-field DHE cannot negotiate.
+option(EOSEMULATOR_OPENSSL_MINIMAL
+    "Also drop error strings, deprecated 1.x shims and TLS 1.0/1.1" OFF)
+
 set(_configure_args
     Configure VC-WIN64A
-    no-shared no-tests no-apps no-docs no-asm no-makedepend
+    no-shared no-tests no-apps no-docs no-asm no-makedepend no-unit-test
     "--prefix=${_openssl_install}" --libdir=lib
-    no-legacy no-engine no-dso no-comp no-ssl3 no-weak-ssl-ciphers no-autoload-config
-    no-ec2m no-srp no-unit-test no-idea no-mdc2 no-rc5 no-capieng
+    no-legacy no-engine no-dso no-module no-comp no-ssl3 no-weak-ssl-ciphers
+    no-autoload-config
+    no-quic no-dtls no-dgram no-srtp no-ssl-trace no-async no-ui-console
+    no-err no-filenames no-multiblock
+    no-dsa no-dh no-psk no-srp no-nextprotoneg no-capieng no-ec2m
     no-sm2 no-sm3 no-sm4 no-whirlpool no-camellia no-seed no-aria
-    no-bf no-cast no-des no-rc2 no-rc4 no-md2 no-md4 no-rmd160
-    no-cms no-ts no-ocsp no-ct no-gost no-psk no-nextprotoneg
+    no-bf no-cast no-des no-rc2 no-rc4 no-md2 no-md4 no-rmd160 no-idea no-mdc2 no-rc5
+    no-cms no-ts no-ocsp no-ct no-gost
     no-ml-dsa no-ml-kem no-slh-dsa)
 
-# Only re-run Configure if Makefile doesn't exist yet or CMakeLists.txt changed
-if(NOT EXISTS "${openssl_source_SOURCE_DIR}/Makefile"
-   OR "${CMAKE_CURRENT_LIST_FILE}" IS_NEWER_THAN "${openssl_source_SOURCE_DIR}/Makefile")
+if(EOSEMULATOR_OPENSSL_MINIMAL)
+    list(APPEND _configure_args no-deprecated no-tls1 no-tls1_1)
+endif()
+
+# /W0 /WX- from the top-level file, so OpenSSL's own warnings stay out of the build log.
+if(EOSEMULATOR_OPENSSL_EXTRA_CFLAGS)
+    separate_arguments(_openssl_extra_args UNIX_COMMAND "${EOSEMULATOR_OPENSSL_EXTRA_CFLAGS}")
+    list(APPEND _configure_args ${_openssl_extra_args})
+endif()
+
+# The Makefile alone is not enough to know the tree is current: editing the flag list
+# regenerates it but leaves every existing .obj built with the old options, which is how a
+# flag change can look applied and change nothing. Stamp the exact argument set and clean
+# whenever it differs.
+string(SHA256 _args_hash "${_configure_args}")
+set(_args_stamp "${CMAKE_BINARY_DIR}/openssl-configure.sha256")
+
+set(_needs_configure FALSE)
+if(NOT EXISTS "${openssl_source_SOURCE_DIR}/Makefile" OR NOT EXISTS "${_args_stamp}")
+    set(_needs_configure TRUE)
+else()
+    file(READ "${_args_stamp}" _stamp_hash)
+    if(NOT _stamp_hash STREQUAL _args_hash)
+        message(STATUS "OpenSSL configure flags changed; rebuilding from clean")
+        set(_needs_configure TRUE)
+    endif()
+endif()
+
+if(_needs_configure)
+    execute_process(COMMAND cmd /c "${_step_clean}"
+        OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE _clean_result)
+
     set(_configure_attempt 0)
     while(TRUE)
         math(EXPR _configure_attempt "${_configure_attempt} + 1")
@@ -264,9 +334,11 @@ if(NOT EXISTS "${openssl_source_SOURCE_DIR}/Makefile"
             "OpenSSL Configure failed (${_configure_result}).\n"
             "--- stdout ---\n${_configure_out}\n--- stderr ---\n${_configure_err}")
     endwhile()
+
+    file(WRITE "${_args_stamp}" "${_args_hash}")
     message(STATUS "OpenSSL configured with: ${_configure_args}")
 else()
-    message(STATUS "OpenSSL Makefile already up-to-date; skipping Configure")
+    message(STATUS "OpenSSL Makefile up-to-date; skipping Configure")
 endif()
 
 include(ExternalProject)
@@ -277,11 +349,9 @@ ExternalProject_Add(openssl_build
     INSTALL_COMMAND cmd /c "${_step_install}"
     BUILD_IN_SOURCE TRUE
     BUILD_BYPRODUCTS "${_openssl_crypto}" "${_openssl_ssl}"
-    INSTALL_DIR "${_openssl_install}"
     UPDATE_DISCONNECTED TRUE
     USES_TERMINAL_BUILD TRUE
     USES_TERMINAL_INSTALL TRUE
-    LOG_CONFIGURE TRUE
     LOG_CONFIGURE ON
     LOG_BUILD ON
     LOG_INSTALL ON
@@ -304,5 +374,5 @@ add_dependencies(OpenSSL::SSL openssl_build)
 add_library(eosemulator_openssl INTERFACE)
 target_link_libraries(eosemulator_openssl INTERFACE
     OpenSSL::SSL OpenSSL::Crypto
-    ws2_32 crypt32 advapi32 user32 gdi32 bcrypt)
+    ws2_32 crypt32 advapi32 bcrypt)
 add_dependencies(eosemulator_openssl openssl_build)

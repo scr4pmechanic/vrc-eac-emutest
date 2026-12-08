@@ -14,7 +14,8 @@ set(WITH_MQTT      OFF CACHE BOOL "" FORCE)
 set(WITH_EVPP      ON  CACHE BOOL "" FORCE)
 set(WITH_HTTP      ON  CACHE BOOL "" FORCE)
 set(WITH_HTTP_SERVER ON CACHE BOOL "" FORCE)
-set(WITH_HTTP_CLIENT OFF CACHE BOOL "" FORCE)
+# WebSocketClient lives in http/client, and its header is only installed when this is on.
+set(WITH_HTTP_CLIENT ON CACHE BOOL "" FORCE)
 
 if(EOSEMULATOR_BUNDLE_OPENSSL)
     set(WITH_OPENSSL ON CACHE BOOL "Build libhv with OpenSSL" FORCE)
@@ -23,7 +24,7 @@ else()
     if(OpenSSL_FOUND)
         set(WITH_OPENSSL ON CACHE BOOL "Build libhv with OpenSSL" FORCE)
     else()
-        set(WITH_OPENSSL OFF CACHE BOOL "Build libhv with OpenSSL" FORCE)
+        set(WITH_OPENSSL OFF CACHE BOOL "Build libhv without TLS" FORCE)
         message(WARNING
             "OpenSSL was not found, so libhv will build without TLS and the transport "
             "will run in plaintext.\n"
@@ -39,3 +40,12 @@ FetchContent_Declare(
 )
 
 FetchContent_MakeAvailable(libhv)
+
+# The checkout is only ever read for include/hv and the source directories the options
+# above leave enabled. Everything else is dead weight in the build tree: the git history,
+# the rendered docs and blog HTML, the example programs, the benchmark harnesses.
+foreach(dead IN ITEMS .git docs html examples echo-servers unittest misc)
+    if(EXISTS "${libhv_SOURCE_DIR}/${dead}")
+        file(REMOVE_RECURSE "${libhv_SOURCE_DIR}/${dead}")
+    endif()
+endforeach()

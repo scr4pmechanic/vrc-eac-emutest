@@ -110,20 +110,14 @@ namespace {
 			return "unknown";
 		}
 
+		// client_addr is a hv::NetAddr; ip is a std::string and ipport() is non-const, so
+		// the pair is assembled here rather than through the helper.
 		const auto& address = request->client_addr;
-		if (address.ip == 0) {
+		if (address.ip.empty()) {
 			return "unknown";
 		}
 
-		return std::format("{}:{}", hv::ip2str(address.ip), address.port);
-	}
-
-	std::string remember_peer(const uint32_t channel_id, std::string peer) {
-		{
-			std::lock_guard lock(channels_mutex);
-			channel_peers.emplace_back(channel_id, peer);
-		}
-		return peer;
+		return std::format("{}:{}", address.ip, address.port);
 	}
 
 	std::string take_peer(const uint32_t channel_id) {
@@ -145,17 +139,18 @@ namespace {
 		const std::string host = request ? request->headers["Host"] : std::string{};
 		const std::string agent = request ? request->headers["User-Agent"] : std::string{};
 		const auto generation = connection_generation_counter.fetch_add(1) + 1;
+		const auto channel_id = channel->id();
 
 		{
 			std::lock_guard lock(channels_mutex);
 			channels.push_back(channel);
-			channel_peers.emplace_back(channel->id, peer);
+			channel_peers.emplace_back(channel_id, peer);
 		}
 
 		has_active_connection = true;
 
 		PLOGI.printf("Client connected: peer=%s channel=%u generation=%u transport=%s host='%s' agent='%s'",
-			peer.c_str(), channel->id, generation, serving_tls.load() ? "tls" : "plaintext",
+			peer.c_str(), channel_id, generation, serving_tls.load() ? "tls" : "plaintext",
 			host.c_str(), agent.c_str());
 
 		// The account behind the socket is resolved on the login request, which lands on the
@@ -172,9 +167,10 @@ namespace {
 	}
 
 	void on_close(const WebSocketChannelPtr& channel) {
-		// status is atomic, so it cannot be handed to the variadic logger directly.
-		const int status = static_cast<int>(channel->status.load());
-		const auto peer = take_peer(channel->id);
+		// status is a plain enum member on this revision, not atomic.
+		const int status = static_cast<int>(channel->status);
+		const auto channel_id = channel->id();
+		const auto peer = take_peer(channel_id);
 
 		std::lock_guard channels_lock(channels_mutex);
 		channels.erase(std::remove(channels.begin(), channels.end(), channel), channels.end());
@@ -197,7 +193,7 @@ namespace {
 		}
 
 		PLOGI.printf("Client disconnected: peer=%s channel=%u status=%d, waiting for the next client",
-			peer.c_str(), channel->id, status);
+			peer.c_str(), channel_id, status);
 	}
 
 	void on_message(const WebSocketChannelPtr&, const std::string& message) {

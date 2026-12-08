@@ -5,6 +5,11 @@
 #include <string>
 
 #include <hv/hlog.h>
+#undef LOGD
+#undef LOGI
+#undef LOGW
+#undef LOGE
+#undef LOGF
 #include <plog/Log.h>
 
 namespace {

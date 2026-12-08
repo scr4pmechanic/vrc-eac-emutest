@@ -5,6 +5,16 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Static CRT throughout. The bundled OpenSSL is built with OPENSSL_MSVC_STATIC_RT, so a
+# dynamic CRT on our targets would be a mismatch even when it happens to link.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# FetchContent re-runs a git update step on every configure for git-based dependencies,
+# and that step needs the checkout's .git to resolve HEAD. Disabling it is what allows the
+# .git directories to be deleted after the first populate (see below). Trade-off: changing
+# a pinned tag needs the dependency's source directory removed so it re-clones.
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON CACHE BOOL "" FORCE)
+
 # Keep absolute build paths out of the binaries.
 #
 # Several sources (libhv's logging macros among them) put __FILE__ into string
@@ -53,22 +63,120 @@ eosemulator_trim_source_paths()
 # with no runtime dependencies. Set OFF to link a static OpenSSL you built yourself and
 # point OPENSSL_ROOT_DIR at it.
 option(EOSEMULATOR_BUNDLE_OPENSSL "Build the trimmed static OpenSSL in dependencies/openssl" ON)
-option(EOSEMULATOR_QUIET_OPENSSL  "Suppress OpenSSL's verbose C4267/C4244 build output unless it fails" ON)
+option(EOSEMULATOR_QUIET_OPENSSL  "Suppress OpenSSL's verbose build output unless it fails" ON)
+
+set(_eos_openssl_install "${CMAKE_BINARY_DIR}/openssl-install")
 
 if(EOSEMULATOR_BUNDLE_OPENSSL)
+    # Pre-seed the lookup so it prefers the bundled tree over a system OpenSSL-Win64
+    # install. FindOpenSSL invalidates these whenever OPENSSL_ROOT_DIR changes, so this is
+    # only a preference; the repair after add_subdirectory(dependencies) is what actually
+    # guarantees the bundled copy is used.
+    set(OPENSSL_INCLUDE_DIR  "${_eos_openssl_install}/include"        CACHE PATH     "" FORCE)
+    set(OPENSSL_SSL_LIBRARY  "${_eos_openssl_install}/lib/libssl.lib"    CACHE FILEPATH "" FORCE)
+    set(OPENSSL_CRYPTO_LIBRARY "${_eos_openssl_install}/lib/libcrypto.lib" CACHE FILEPATH "" FORCE)
+    set(OPENSSL_ROOT_DIR     "${_eos_openssl_install}"                CACHE PATH     "" FORCE)
     set(OPENSSL_USE_STATIC_LIBS ON CACHE BOOL "Link OpenSSL statically" FORCE)
     set(OPENSSL_MSVC_STATIC_RT ON CACHE BOOL "Use the static CRT with OpenSSL" FORCE)
 else()
     find_package(OpenSSL REQUIRED)
 endif()
 
+# ---------------------------------------------------------------------------
+# Release tuning
+# ---------------------------------------------------------------------------
+
+# Off by default: a release build keeps no PDB and no per-object debug stream. Turn on
+# when you need to symbolicate a crash dump and can afford the disk.
+option(EOSEMULATOR_DEBUG_INFO "Keep debug symbols in release builds" OFF)
+
+# Off: the sources use anonymous namespaces in several translation units, and a unity
+# build folds those into one and collides the internal names.
+option(EOSEMULATOR_UNITY_BUILD "Merge translation units to cut compile time" OFF)
+
+if(MSVC)
+    # /GL is the lever that actually shrinks the DLLs: whole-program optimisation lets the
+    # linker drop every unreferenced function and fold identical ones across plog, libhv
+    # and OpenSSL, not just within our own objects. /Gy and /Gw give it per-function and
+    # per-data granularity to work with. /Ob3 is deliberately absent: it inlines harder
+    # than /O2's /Ob2 and makes the code bigger.
+    add_compile_options(
+        $<$<CONFIG:Release>:/O2>
+        $<$<CONFIG:Release>:/Oi>
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/Gw>
+        $<$<CONFIG:Release>:/GL>
+        $<$<CONFIG:Release>:/GS->
+    )
+
+    if(EOSEMULATOR_DEBUG_INFO)
+        add_compile_options($<$<CONFIG:Release>:/Zi>)
+        add_link_options($<$<CONFIG:Release>:/DEBUG>)
+    else()
+        # /Z7 keeps the stream in the .obj, so /DEBUG:NONE below can drop the PDB entirely
+        # instead of leaving an orphan behind.
+        add_compile_options($<$<CONFIG:Release>:/Z7>)
+        add_link_options($<$<CONFIG:Release>:/DEBUG:NONE>)
+    endif()
+
+    add_link_options(
+        $<$<CONFIG:Release>:/LTCG>
+        $<$<CONFIG:Release>:/OPT:REF>
+        $<$<CONFIG:Release>:/OPT:ICF>
+        $<$<CONFIG:Release>:/INCREMENTAL:NO>
+    )
+endif()
+
 # Ensure third-party builds (especially OpenSSL on MSVC) do not fail if /WX is injected
-# via environment variables or toolchain files, and suppress OpenSSL warning spam if requested.
+# via environment variables or toolchain files, and suppress OpenSSL warning spam if
+# requested. The subsystem switches live in dependencies/openssl, not here.
 if(MSVC AND EOSEMULATOR_QUIET_OPENSSL)
     set(EOSEMULATOR_OPENSSL_EXTRA_CFLAGS "/W0 /WX-" CACHE INTERNAL "")
 endif()
 
 add_subdirectory(dependencies)
+
+# libhv calls find_package(OpenSSL) at configure time, before the bundled archives exist.
+# When that resolves nothing it falls back to bare `ssl`/`crypto` names — which MSVC cannot
+# find on the link line — and adds no include directory, so ssl/openssl.c fails on
+# <openssl/ssl.h>. Force the real dependency onto hv_static so the outcome no longer
+# depends on what find_package decided.
+#
+# libhv links hv_static with the plain signature, so this has to be plain too; the plain
+# form is PUBLIC semantics for a static library, which is what the interface needs.
+if(EOSEMULATOR_BUNDLE_OPENSSL AND TARGET hv_static)
+    get_target_property(_hv_links hv_static INTERFACE_LINK_LIBRARIES)
+    if(_hv_links)
+        list(REMOVE_ITEM _hv_links ssl crypto)
+        set_target_properties(hv_static PROPERTIES INTERFACE_LINK_LIBRARIES "${_hv_links}")
+    endif()
+    target_link_libraries(hv_static eosemulator_openssl)
+endif()
+
+# FetchContent leaves a full git checkout in every dependency. The history is never read
+# after configure, and with FETCHCONTENT_UPDATES_DISCONNECTED above nothing tries to run
+# git in these trees again. The download archives are only needed once.
+file(GLOB _eos_dep_git LIST_DIRECTORIES true "${CMAKE_BINARY_DIR}/_deps/*-src/.git")
+foreach(_git IN LISTS _eos_dep_git)
+    if(IS_DIRECTORY "${_git}")
+        file(REMOVE_RECURSE "${_git}")
+    endif()
+endforeach()
+
+foreach(_archive IN ITEMS perl-portable.zip jom.zip)
+    if(EXISTS "${CMAKE_BINARY_DIR}/${_archive}")
+        file(REMOVE "${CMAKE_BINARY_DIR}/${_archive}")
+    endif()
+endforeach()
+
+# Removes what the build only needs until it has run. Not wired into ALL: the OpenSSL
+# source tree has to survive for an incremental rebuild, so this is a deliberate call.
+add_custom_target(prune
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${CMAKE_BINARY_DIR}/openssl-src"
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${CMAKE_BINARY_DIR}/perl-portable"
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "${CMAKE_BINARY_DIR}/jom"
+    COMMENT "Pruned OpenSSL source, portable Perl and jom; reconfigure re-fetches them"
+    VERBATIM)
 
 # Shared interface target for common include paths and base libraries so we avoid
 # global include_directories() / link_libraries() side effects.
@@ -170,6 +278,7 @@ add_library(eosemulator_common OBJECT
 set_target_properties(eosemulator_common PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     FOLDER "Core"
+    UNITY_BUILD ${EOSEMULATOR_UNITY_BUILD}
 )
 
 target_link_libraries(eosemulator_common PRIVATE
@@ -203,6 +312,12 @@ function(eosemulator_configure_dll target)
     endif()
 
     target_compile_definitions(${target} PRIVATE WITH_OPENSSL=1)
+    set_target_properties(${target} PROPERTIES
+        UNITY_BUILD ${EOSEMULATOR_UNITY_BUILD}
+        # Dead code and COMDAT folding are what strip the unused libhv/plog/OpenSSL
+        # surface out of the final DLL.
+        LINK_FLAGS_RELEASE "/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO"
+    )
 
     if(EOSEMULATOR_BUNDLE_OPENSSL)
         target_link_libraries(${target} PRIVATE eosemulator_openssl)
