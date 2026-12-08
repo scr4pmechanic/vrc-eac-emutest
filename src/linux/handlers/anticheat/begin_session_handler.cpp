@@ -39,6 +39,12 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	options.LocalUserId = begin_session->user_id;
 	options.Mode = begin_session->mode;
 
+	// The first point where the client names the account it is playing as.
+	PLOGI.printf("BeginSession requested: local_user_id=%llu mode=%d generation=%u",
+		static_cast<unsigned long long>(begin_session->user_id),
+		static_cast<int>(begin_session->mode),
+		websocket_server::connection_generation());
+
 	const auto generation = websocket_server::connection_generation();
 	const bool same_connection = generation == last_begin_generation;
 	last_begin_generation = generation;
@@ -66,7 +72,8 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	auto begin_result = eos_anticheat::begin_session(anticheat_interface, options);
 	if (begin_result == EOS_Success) {
 		websocket_server::note_session_boundary();
-		PLOGI.printf("AntiCheat session successfully began");
+		PLOGI.printf("AntiCheat session successfully began for local_user_id=%llu",
+			static_cast<unsigned long long>(begin_session->user_id));
 		return;
 	}
 

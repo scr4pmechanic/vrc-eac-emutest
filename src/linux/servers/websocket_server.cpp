@@ -90,6 +90,10 @@ namespace {
 
 	pacing_state pacing;
 
+	// Who a channel belongs to, so the close line can name the peer instead of only a
+	// channel id. Guarded by channels_mutex, keyed by channel id.
+	std::vector<std::pair<uint32_t, std::string>> channel_peers;
+
 	bool is_anticheat(const std::shared_ptr<packet>& packet) {
 		return packet->get_id() == NOTIFY_MESSAGE_TO_SERVER_PACKET_ID;
 	}
@@ -99,16 +103,63 @@ namespace {
 		return logger != nullptr && logger->getMaxSeverity() >= plog::verbose;
 	}
 
-	void on_open(const WebSocketChannelPtr& channel, const HttpRequestPtr&) {
-		PLOGI.printf("Client connected over %s", serving_tls.load() ? "TLS" : "plaintext");
+	// Remote address of the upgrade request. A loopback or NATed client is still worth
+	// naming, since the whole point of the line is telling two machines apart.
+	std::string describe_peer(const HttpRequestPtr& request) {
+		if (!request) {
+			return "unknown";
+		}
+
+		const auto& address = request->client_addr;
+		if (address.ip == 0) {
+			return "unknown";
+		}
+
+		return std::format("{}:{}", hv::ip2str(address.ip), address.port);
+	}
+
+	std::string remember_peer(const uint32_t channel_id, std::string peer) {
+		{
+			std::lock_guard lock(channels_mutex);
+			channel_peers.emplace_back(channel_id, peer);
+		}
+		return peer;
+	}
+
+	std::string take_peer(const uint32_t channel_id) {
+		std::lock_guard lock(channels_mutex);
+		const auto it = std::find_if(channel_peers.begin(), channel_peers.end(),
+			[channel_id](const auto& entry) { return entry.first == channel_id; });
+
+		if (it == channel_peers.end()) {
+			return "unknown";
+		}
+
+		auto peer = it->second;
+		channel_peers.erase(it);
+		return peer;
+	}
+
+	void on_open(const WebSocketChannelPtr& channel, const HttpRequestPtr& request) {
+		const auto peer = describe_peer(request);
+		const std::string host = request ? request->headers["Host"] : std::string{};
+		const std::string agent = request ? request->headers["User-Agent"] : std::string{};
+		const auto generation = connection_generation_counter.fetch_add(1) + 1;
 
 		{
 			std::lock_guard lock(channels_mutex);
 			channels.push_back(channel);
+			channel_peers.emplace_back(channel->id, peer);
 		}
 
-		connection_generation_counter.fetch_add(1);
 		has_active_connection = true;
+
+		PLOGI.printf("Client connected: peer=%s channel=%u generation=%u transport=%s host='%s' agent='%s'",
+			peer.c_str(), channel->id, generation, serving_tls.load() ? "tls" : "plaintext",
+			host.c_str(), agent.c_str());
+
+		// The account behind the socket is resolved on the login request, which lands on the
+		// HTTP endpoint after this. This line only says which machine opened the socket.
 
 		// The outage would otherwise count as quiet, and the first warning after a
 		// reconnect would report the whole disconnected span.
@@ -123,6 +174,7 @@ namespace {
 	void on_close(const WebSocketChannelPtr& channel) {
 		// status is atomic, so it cannot be handed to the variadic logger directly.
 		const int status = static_cast<int>(channel->status.load());
+		const auto peer = take_peer(channel->id);
 
 		std::lock_guard channels_lock(channels_mutex);
 		channels.erase(std::remove(channels.begin(), channels.end(), channel), channels.end());
@@ -144,7 +196,8 @@ namespace {
 			receive_queued_packets.clear();
 		}
 
-		PLOGI.printf("Connection closed (status=%d), waiting for the next client", status);
+		PLOGI.printf("Client disconnected: peer=%s channel=%u status=%d, waiting for the next client",
+			peer.c_str(), channel->id, status);
 	}
 
 	void on_message(const WebSocketChannelPtr&, const std::string& message) {
@@ -226,6 +279,7 @@ void websocket_server::shutdown() {
 	{
 		std::lock_guard lock(channels_mutex);
 		channels.clear();
+		channel_peers.clear();
 	}
 	{
 		std::lock_guard lock(send_mutex);

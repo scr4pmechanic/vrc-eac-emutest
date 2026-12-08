@@ -1,16 +1,20 @@
 #include "login_handler.h"
 
+#include <algorithm>
 #include <chrono>
 #include <format>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <plog/Log.h>
 
+#include "base64.hpp"
 #include "common/api/requests/login_request.h"
 #include "common/api/response/login_response.h"
 #include "common/eos/eos_login_types.h"
+#include "json.hpp"
 #include "vlock.h"
 
 #include "../eos/eos_connect.h"
@@ -70,11 +74,46 @@ namespace {
 
 		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, LOGIN_KEY_PREFIX);
 	}
+
+	// The account id behind the connection: the "sub" claim of the JWT payload. Best
+	// effort only, since the payload is base64url and anything can be in it.
+	std::string jwt_subject(const std::string& token) {
+		const auto first = token.find('.');
+		if (first == std::string::npos) {
+			return {};
+		}
+
+		const auto second = token.find('.', first + 1);
+		if (second == std::string::npos || second <= first + 1) {
+			return {};
+		}
+
+		std::string payload = token.substr(first + 1, second - first - 1);
+		std::replace(payload.begin(), payload.end(), '-', '+');
+		std::replace(payload.begin(), payload.end(), '_', '/');
+		while (payload.size() % 4 != 0) {
+			payload.push_back('=');
+		}
+
+		try {
+			const auto decoded = base64::decode_into<std::vector<char>>(payload);
+			const auto json = nlohmann::json::parse(std::string(decoded.begin(), decoded.end()));
+
+			if (!json.is_object() || !json.contains("sub") || !json["sub"].is_string()) {
+				return {};
+			}
+
+			return json["sub"].get<std::string>();
+		} catch (const std::exception&) {
+			return {};
+		}
+	}
 }
 
 void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) {
 	if (data->ResultCode == EOS_Success) {
-		PLOGI.printf("Login successful: %llu", static_cast<unsigned long long>(data->LocalUserId));
+		PLOGI.printf("Login successful: product_user_id=%llu",
+			static_cast<unsigned long long>(data->LocalUserId));
 	} else {
 		PLOGE.printf("Login failed: %d (continuance=%llu)",
 			data->ResultCode,
@@ -135,6 +174,16 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	} else {
 		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
 	}
+
+	// Who is logging in. The account id comes out of the token the client presented, the
+	// display name out of the login info; either can be absent and both stay short.
+	if (request_login->has_credentials) {
+		const auto account = jwt_subject(request_login->credentials.Token.c_str());
+		PLOGI.printf("Login identity: account='%s' display='%s'",
+			account.empty() ? "unknown" : account.c_str(),
+			request_login->has_login_info ? request_login->user_login_info.DisplayName.c_str() : "unknown");
+	}
+
 	if (request_login->has_login_info) {
 		PLOGV.printf("  login info: display='%s' nsaid='%s'",
 			request_login->user_login_info.DisplayName.c_str(),
