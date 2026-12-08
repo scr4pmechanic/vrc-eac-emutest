@@ -94,6 +94,10 @@ option(EOSEMULATOR_DEBUG_INFO "Keep debug symbols in release builds" OFF)
 # build folds those into one and collides the internal names.
 option(EOSEMULATOR_UNITY_BUILD "Merge translation units to cut compile time" OFF)
 
+# /W4 is on for our own code (see eosemulator_base); /WX is a switch because the first
+# build after turning it on usually has something to fix.
+option(EOSEMULATOR_WERROR "Treat warnings in our own sources as errors" OFF)
+
 if(MSVC)
     # /GL is the lever that actually shrinks the DLLs: whole-program optimisation lets the
     # linker drop every unreferenced function and fold identical ones across plog, libhv
@@ -113,9 +117,8 @@ if(MSVC)
         add_compile_options($<$<CONFIG:Release>:/Zi>)
         add_link_options($<$<CONFIG:Release>:/DEBUG>)
     else()
-        # /Z7 keeps the stream in the .obj, so /DEBUG:NONE below can drop the PDB entirely
-        # instead of leaving an orphan behind.
-        add_compile_options($<$<CONFIG:Release>:/Z7>)
+        # No /Z7 either: the debug stream is the bulk of every .obj, and /GL stores the IL
+        # next to it, so leaving it out is most of the intermediate size and link time.
         add_link_options($<$<CONFIG:Release>:/DEBUG:NONE>)
     endif()
 
@@ -181,12 +184,30 @@ add_custom_target(prune
 # Shared interface target for common include paths and base libraries so we avoid
 # global include_directories() / link_libraries() side effects.
 add_library(eosemulator_base INTERFACE)
+
+# Our own headers first: <common/...> resolves through the first entry and stays a
+# non-external include, so warnings in our own code still surface under /W4.
 target_include_directories(eosemulator_base INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/includes"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+# Third-party headers as SYSTEM: CMake emits /external:I for these on MSVC, which combined
+# with /external:anglebrackets below keeps /W4 about our code instead of libhv's.
+target_include_directories(eosemulator_base SYSTEM INTERFACE
     "${plog_SOURCE_DIR}/include"
     "${CMAKE_BINARY_DIR}/_deps/libhv-src/include"
 )
+
+if(MSVC)
+    target_compile_options(eosemulator_base INTERFACE
+        /W4
+        /external:anglebrackets
+        /external:W0
+        $<$<BOOL:${EOSEMULATOR_WERROR}>:/WX>
+    )
+endif()
+
 target_link_libraries(eosemulator_base INTERFACE
     minhook
     hv_static
@@ -232,6 +253,7 @@ add_library(eosemulator_common OBJECT
 
     src/common/libhv/hv_log.cpp
     src/common/libhv/hv_log.h
+    src/common/libhv/hv_plog.h
     src/common/pipe/log_bridge.cpp
     src/common/pipe/log_bridge.h
     src/common/net/transport_probe.cpp
@@ -301,6 +323,8 @@ function(eosemulator_configure_dll target)
         message(FATAL_ERROR "eosemulator_configure_dll: target '${target}' does not exist")
     endif()
 
+    # The link flags are already global (add_link_options above); only the target-specific
+    # bits live here so the two do not drift apart.
     target_link_libraries(${target} PRIVATE
         eosemulator_base
         hv_static
@@ -314,9 +338,6 @@ function(eosemulator_configure_dll target)
     target_compile_definitions(${target} PRIVATE WITH_OPENSSL=1)
     set_target_properties(${target} PROPERTIES
         UNITY_BUILD ${EOSEMULATOR_UNITY_BUILD}
-        # Dead code and COMDAT folding are what strip the unused libhv/plog/OpenSSL
-        # surface out of the final DLL.
-        LINK_FLAGS_RELEASE "/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO"
     )
 
     if(EOSEMULATOR_BUNDLE_OPENSSL)

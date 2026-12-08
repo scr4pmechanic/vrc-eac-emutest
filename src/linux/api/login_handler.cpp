@@ -175,14 +175,15 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
 	}
 
-	// Who is logging in. The account id comes out of the token the client presented, the
-	// display name out of the login info; either can be absent and both stay short.
-	if (request_login->has_credentials) {
-		const auto account = jwt_subject(request_login->credentials.Token.c_str());
-		PLOGI.printf("Login identity: account='%s' display='%s'",
-			account.empty() ? "unknown" : account.c_str(),
-			request_login->has_login_info ? request_login->user_login_info.DisplayName.c_str() : "unknown");
-	}
+	// Held as a std::string rather than read off the nullable wrapper later: the subject
+	// is only a candidate, and the resolved product user id below usually wins.
+	const std::string token_account = request_login->has_credentials
+		? jwt_subject(request_login->credentials.Token.c_str())
+		: std::string();
+
+	const std::string requested_display = request_login->has_login_info
+		? std::string(request_login->user_login_info.DisplayName.c_str())
+		: std::string();
 
 	if (request_login->has_login_info) {
 		PLOGV.printf("  login info: display='%s' nsaid='%s'",
@@ -244,6 +245,21 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	}
 
 	auto response = lock.get();
+
+	// Who logged in. The credential is an opaque OpenID token, so the subject is often
+	// unreadable and the display name only exists on the login-info path; neither is
+	// allowed to stay the literal 'unknown'. The product user id is always present on a
+	// success, so it is the fallback. Logged here rather than before the attempt because
+	// that is the first point it can be accurate.
+	const std::string account = !token_account.empty()
+		? token_account
+		: (response && response->local_user_id != 0
+			? std::format("player_{}", static_cast<unsigned long long>(response->local_user_id))
+			: std::string("player"));
+
+	const std::string display = !requested_display.empty() ? requested_display : account;
+
+	PLOGI.printf("Login identity: account='%s' display='%s'", account.c_str(), display.c_str());
 
 	// Cache anything the game can act on: a success, or an InvalidUser carrying a
 	// continuance token. A transient error is not cached, so a real retry re-auths.

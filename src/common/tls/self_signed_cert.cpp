@@ -25,7 +25,9 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
+#ifndef OPENSSL_NO_RSA
 #include <openssl/rsa.h>
+#endif
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -34,6 +36,9 @@
 // 1.3 keys the traffic from a fresh X25519 exchange regardless, so EC is chosen for its
 // cheap keygen. Everything goes through memory BIOs: PEM_* on a FILE* routes through the
 // UPLINK table, which Unity does not fill, and the first call then jumps to 0.
+//
+// With EOSEMULATOR_OPENSSL_EC_ONLY the RSA fallback compiles out along with the library
+// side of it; the loop below then runs one iteration.
 
 namespace {
 	constexpr long VALIDITY_SECONDS = 60L * 60 * 24 * 3650;
@@ -176,9 +181,11 @@ namespace {
 				}
 			} else {
 				*state->stage = stage_keygen_bits;
+#ifndef OPENSSL_NO_RSA
 				if (EVP_PKEY_CTX_set_rsa_keygen_bits(*state->key_context, 2048) != 1) {
 					__leave;
 				}
+#endif
 			}
 
 			*state->stage = stage_keygen;
@@ -251,8 +258,17 @@ namespace {
 
 		seh_generation_state state{ EVP_PKEY_EC, san, &stage, &san_failed, &key_context, &key, &cert };
 
+		// Without RSA in the library the fallback type does not exist, so the list is one
+		// entry and the retry below never runs.
+		constexpr int key_types[] = {
+			EVP_PKEY_EC,
+#ifndef OPENSSL_NO_RSA
+			EVP_PKEY_RSA,
+#endif
+		};
+
 		int result = 1;
-		for (const int type : { EVP_PKEY_EC, EVP_PKEY_RSA }) {
+		for (const int type : key_types) {
 			state.key_type = type;
 			result = generate_pair_seh_body(&state);
 			if (result == 0) {

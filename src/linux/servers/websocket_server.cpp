@@ -1,5 +1,7 @@
 #include "websocket_server.h"
 
+#include "common/libhv/hv_plog.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -137,7 +139,6 @@ namespace {
 	void on_open(const WebSocketChannelPtr& channel, const HttpRequestPtr& request) {
 		const auto peer = describe_peer(request);
 		const std::string host = request ? request->headers["Host"] : std::string{};
-		const std::string agent = request ? request->headers["User-Agent"] : std::string{};
 		const auto generation = connection_generation_counter.fetch_add(1) + 1;
 		const auto channel_id = channel->id();
 
@@ -149,9 +150,11 @@ namespace {
 
 		has_active_connection = true;
 
-		PLOGI.printf("Client connected: peer=%s channel=%u generation=%u transport=%s host='%s' agent='%s'",
+		// User-Agent is dropped: it is the same fixed Unity/Chrome string on every launch,
+		// so it only makes the line long. host still identifies which address was dialled.
+		PLOGI.printf("Client connected: peer=%s channel=%u generation=%u transport=%s host='%s'",
 			peer.c_str(), channel_id, generation, serving_tls.load() ? "tls" : "plaintext",
-			host.c_str(), agent.c_str());
+			host.c_str());
 
 		// The account behind the socket is resolved on the login request, which lands on the
 		// HTTP endpoint after this. This line only says which machine opened the socket.

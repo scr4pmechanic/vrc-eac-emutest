@@ -1,7 +1,4 @@
-// libhv's hlog.h and plog/Log.h both define LOGD/LOGI/... differently. Only the PLOG*
-// forms are used, so the redefinition is harmless but warned on.
-#pragma warning(push)
-#pragma warning(disable : 4005)
+#include "common/libhv/hv_plog.h"
 
 #include "websocket_client.h"
 
@@ -14,8 +11,6 @@
 
 #include "../eos_impl/eos_anticheat_impl.h"
 #include "common/protocol/packet_codec.h"
-
-#pragma warning(pop)
 
 namespace {
 	// Must match the server: libhv closes the moment now - last_pong_time passes this, with
@@ -187,8 +182,8 @@ void websocket_client::stop() {
 	client.stop();
 }
 
-void websocket_client::set_packet_handler(std::shared_ptr<packet_handler> handler) {
-	this->handler = std::move(handler);
+void websocket_client::set_packet_handler(std::shared_ptr<packet_handler> new_handler) {
+	handler = std::move(new_handler);
 }
 
 hv::WebSocketClient& websocket_client::getWebsocketClient() {

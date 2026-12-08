@@ -69,7 +69,7 @@ namespace anticheat_notification {
 			EOS_AntiCheatClient_ReceiveMessageFromServerOptions options{};
 			options.ApiVersion = api_version;
 			options.Data = bytes.data();
-			options.DataLengthBytes = bytes.size();
+			options.DataLengthBytes = static_cast<uint32_t>(bytes.size());
 			eos_anticheat::receive_message_from_server(handle, options);
 		}
 
@@ -242,6 +242,6 @@ void notify_message_to_server_handler::handle(std::shared_ptr<packet> packet) {
 	EOS_AntiCheatClient_ReceiveMessageFromServerOptions options{};
 	options.ApiVersion = notify_message->options.ApiVersion;
 	options.Data = payload.data();
-	options.DataLengthBytes = payload.size();
+	options.DataLengthBytes = static_cast<uint32_t>(payload.size());
 	eos_anticheat::receive_message_from_server(handle, options);
 }

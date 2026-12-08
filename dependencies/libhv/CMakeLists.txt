@@ -41,6 +41,208 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(libhv)
 
+# ---------------------------------------------------------------------------
+# Source patches
+#
+# Applied by string replacement rather than PATCH_COMMAND: the .git directory is
+# deleted after the first populate (see the root CMakeLists), so a git-apply patch
+# would fail on every reconfigure after the first. Replacements run after
+# MakeAvailable but before anything compiles, and each is skipped when its marker
+# is already present.
+#
+# Line endings are normalised to LF first, because a Windows checkout can hand
+# either style to the search strings.
+# ---------------------------------------------------------------------------
+function(eosemulator_patch_libhv relative marker)
+    set(path "${libhv_SOURCE_DIR}/${relative}")
+    if(NOT EXISTS "${path}")
+        message(WARNING "libhv patch target missing: ${path}")
+        return()
+    endif()
+
+    file(READ "${path}" _content)
+    string(REPLACE "\r\n" "\n" _content "${_content}")
+
+    if(_content MATCHES "${marker}")
+        set(EOSEMULATOR_LIBHV_PATCHED "${_content}" PARENT_SCOPE)
+        file(WRITE "${path}" "${_content}")
+        return()
+    endif()
+
+    set(EOSEMULATOR_LIBHV_PATCHED "${_content}" PARENT_SCOPE)
+endfunction()
+
+# --- ssl/openssl.c: drop the four SSL_CTX loaders nothing calls -----------------
+# The server sets SSL_VERIFY_NONE and installs its certificate from memory; the
+# client accepts an ephemeral self-signed certificate. ca_file, ca_path, crt_file
+# and key_file are therefore never populated, but the calls still keep X509_STORE
+# loading, by_file.c, by_dir.c, the default-paths table and the PEM file readers
+# reachable, so /OPT:REF cannot remove them.
+eosemulator_patch_libhv("ssl/openssl.c" "EOS_NO_VERIFY_LOCATIONS")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "EOS_NO_VERIFY_LOCATIONS")
+    set(_ssl "${EOSEMULATOR_LIBHV_PATCHED}")
+
+    string(REPLACE
+[==[
+    if (param) {
+        if (param->ca_file && *param->ca_file) {
+            ca_file = param->ca_file;
+        }
+        if (param->ca_path && *param->ca_path) {
+            ca_path = param->ca_path;
+        }
+        if (ca_file || ca_path) {
+            if (!SSL_CTX_load_verify_locations(ctx, ca_file, ca_path)) {
+                fprintf(stderr, "ssl ca_file/ca_path failed!\n");
+                goto error;
+            }
+        }
+
+        if (param->crt_file && *param->crt_file) {
+            if (!SSL_CTX_use_certificate_file(ctx, param->crt_file, SSL_FILETYPE_PEM)) {
+                fprintf(stderr, "ssl crt_file error!\n");
+                goto error;
+            }
+        }
+
+        if (param->key_file && *param->key_file) {
+            if (!SSL_CTX_use_PrivateKey_file(ctx, param->key_file, SSL_FILETYPE_PEM)) {
+                fprintf(stderr, "ssl key_file error!\n");
+                goto error;
+            }
+            if (!SSL_CTX_check_private_key(ctx)) {
+                fprintf(stderr, "ssl key_file check failed!\n");
+                goto error;
+            }
+        }
+]==]
+[==[
+    if (param) {
+#ifdef EOS_NO_VERIFY_LOCATIONS
+        (void)ca_file; (void)ca_path;
+#else
+        if (param->ca_file && *param->ca_file) {
+            ca_file = param->ca_file;
+        }
+        if (param->ca_path && *param->ca_path) {
+            ca_path = param->ca_path;
+        }
+        if (ca_file || ca_path) {
+            if (!SSL_CTX_load_verify_locations(ctx, ca_file, ca_path)) {
+                fprintf(stderr, "ssl ca_file/ca_path failed!\n");
+                goto error;
+            }
+        }
+#endif
+
+#if defined(OPENSSL_NO_STDIO) || defined(EOS_NO_FILE_KEYS)
+        (void)param;
+#else
+        if (param->crt_file && *param->crt_file) {
+            if (!SSL_CTX_use_certificate_file(ctx, param->crt_file, SSL_FILETYPE_PEM)) {
+                fprintf(stderr, "ssl crt_file error!\n");
+                goto error;
+            }
+        }
+
+        if (param->key_file && *param->key_file) {
+            if (!SSL_CTX_use_PrivateKey_file(ctx, param->key_file, SSL_FILETYPE_PEM)) {
+                fprintf(stderr, "ssl key_file error!\n");
+                goto error;
+            }
+            if (!SSL_CTX_check_private_key(ctx)) {
+                fprintf(stderr, "ssl key_file check failed!\n");
+                goto error;
+            }
+        }
+#endif
+]==]
+        _ssl "${_ssl}")
+
+    string(REPLACE
+[==[
+    if (mode == SSL_VERIFY_PEER && !ca_file && !ca_path) {
+        SSL_CTX_set_default_verify_paths(ctx);
+    }
+]==]
+[==[
+#ifndef EOS_NO_VERIFY_LOCATIONS
+    if (mode == SSL_VERIFY_PEER && !ca_file && !ca_path) {
+        SSL_CTX_set_default_verify_paths(ctx);
+    }
+#endif
+]==]
+        _ssl "${_ssl}")
+
+    file(WRITE "${libhv_SOURCE_DIR}/ssl/openssl.c" "${_ssl}")
+    message(STATUS "libhv: patched ssl/openssl.c (verify-location and file-key paths)")
+endif()
+
+# --- event/epoll.c: the epoll fd is a HANDLE on Windows -------------------------
+# The Windows build selects EVENT_EPOLL, which is wepoll over IOCP. wepoll's
+# epoll_create returns HANDLE and its epoll_ctl/epoll_wait take HANDLE, but the
+# context stores an int. That is the C4047/C4022 pair on the create line and a
+# real truncation. Type the field correctly and close it with CloseHandle.
+eosemulator_patch_libhv("event/epoll.c" "epoll_handle_t")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "epoll_handle_t")
+    set(_epoll "${EOSEMULATOR_LIBHV_PATCHED}")
+
+    string(REPLACE
+[==[
+#ifdef OS_WIN
+#include "wepoll/wepoll.h"
+#else
+#include <sys/epoll.h>
+#define epoll_close(epfd) close(epfd)
+#endif
+]==]
+[==[
+#ifdef OS_WIN
+#include "wepoll/wepoll.h"
+#define epoll_close(epfd) CloseHandle(epfd)
+#else
+#include <sys/epoll.h>
+#define epoll_close(epfd) close(epfd)
+#endif
+]==]
+        _epoll "${_epoll}")
+
+    string(REPLACE
+[==[
+typedef struct epoll_ctx_s {
+    int                 epfd;
+    struct events       events;
+} epoll_ctx_t;
+]==]
+[==[
+typedef struct epoll_ctx_s {
+#ifdef OS_WIN
+    HANDLE              epfd;   /* wepoll over IOCP: HANDLE, not int */
+#else
+    int                 epfd;
+#endif
+    struct events       events;
+} epoll_ctx_t;
+]==]
+        _epoll "${_epoll}")
+
+    file(WRITE "${libhv_SOURCE_DIR}/event/epoll.c" "${_epoll}")
+    message(STATUS "libhv: patched event/epoll.c (epoll handle type)")
+endif()
+
+# --- CMakeLists.txt: quiet the OpenSSL lookup ----------------------------------
+# libhv calls find_package(OpenSSL) with no QUIET. At this point the bundled archives have
+# not been built, so the lookup always reports a miss that the root CMakeLists repairs by
+# hand three lines later — pure noise on every configure. Applied after MakeAvailable, so
+# it takes effect from the next configure.
+eosemulator_patch_libhv("CMakeLists.txt" "find_package(OpenSSL QUIET)")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "find_package\\(OpenSSL QUIET\\)")
+    string(REPLACE "    find_package(OpenSSL)\n" "    find_package(OpenSSL QUIET)\n"
+        _libhv_cmake "${EOSEMULATOR_LIBHV_PATCHED}")
+    file(WRITE "${libhv_SOURCE_DIR}/CMakeLists.txt" "${_libhv_cmake}")
+    message(STATUS "libhv: patched CMakeLists.txt (quiet OpenSSL lookup)")
+endif()
+
 # The checkout is only ever read for include/hv and the source directories the options
 # above leave enabled. Everything else is dead weight in the build tree: the git history,
 # the rendered docs and blog HTML, the example programs, the benchmark harnesses.

@@ -36,7 +36,7 @@ endif()
 
 if(NOT EOSEMULATOR_PERL)
     find_program(_path_perl NAMES perl.exe perl)
-    if(_path_perl AND NOT _path_perl MATCHES "[/\\](msys64|msys32|cygwin64|cygwin)[/\\]")
+    if(_path_perl AND NOT _path_perl MATCHES "[/\\\\](msys64|msys32|cygwin64|cygwin)[/\\\\]")
         set(EOSEMULATOR_PERL "${_path_perl}")
     endif()
 endif()
@@ -197,14 +197,36 @@ endif()
 # /Gy puts every function in its own COMDAT and /Gw does the same for data, which is what
 # lets the final /OPT:REF discard the libcrypto/libssl code nothing calls. Without them the
 # linker can only drop whole objects, so one referenced symbol keeps an entire file alive.
-# /Z7 keeps the debug stream in the object so no PDB is written into the source tree.
-set(_openssl_cl_extra "/Gy /Gw /Z7")
+#
+# /Zc:inline drops unreferenced COMDATs at compile time instead, which keeps the archive
+# smaller and shortens the link.
+set(_openssl_cl_extra "/Gy /Gw /Zc:inline /GS-")
 
 # /GL goes further: the linker sees IL for the whole archive and eliminates across objects
 # rather than within them. Costs link time and is occasionally fussy, so it is a switch.
 option(EOSEMULATOR_OPENSSL_LTCG "Compile OpenSSL with /GL for whole-program elimination" ON)
 if(EOSEMULATOR_OPENSSL_LTCG)
     list(APPEND _openssl_cl_extra /GL)
+endif()
+
+# /Z7 puts a full debug stream in every .obj. With /GL the IL is stored beside it and both
+# end up in the archive, so leaving it out is most of the intermediate size and link time.
+if(EOSEMULATOR_DEBUG_INFO)
+    list(APPEND _openssl_cl_extra /Z7)
+endif()
+
+# Optimise for size. /O2 inlines aggressively and the inlined copies are the bulk of the
+# code; /O1 mostly stops. A single localhost handshake does not need /O2's throughput.
+option(EOSEMULATOR_OPENSSL_SIZE "Compile OpenSSL with /O1 instead of the default /O2" ON)
+if(EOSEMULATOR_OPENSSL_SIZE)
+    list(APPEND _openssl_cl_extra /O1)
+endif()
+
+# The C fallbacks are the big table-driven ones (AES T-tables, ChaCha, SHA-512). This swaps
+# them for loop-based code: meaningful libcrypto size, modest speed cost.
+option(EOSEMULATOR_OPENSSL_SMALL "Favour libcrypto size over speed" ON)
+if(EOSEMULATOR_OPENSSL_SMALL)
+    list(APPEND _openssl_cl_extra /DOPENSSL_SMALL_FOOTPRINTS)
 endif()
 
 function(_openssl_write_step name body)
@@ -242,39 +264,67 @@ _openssl_write_step(install "nmake /nologo install_dev")
 # not on that path is compiled out entirely rather than linked and discarded:
 #
 #   no-quic no-dtls no-dgram no-srtp   no QUIC/H3 stack, no datagram TLS, no SRTP profile
-#   no-engine no-dso no-module         no provider/ENGINE loading, no DSO module support
-#   no-async no-ssl-trace no-ui-console no ASYNC job machinery, no trace text, no prompts
+#   no-engine no-dso no-module no-hw   no provider/ENGINE/DSO loading, no hw-accelerator API
+#   no-async no-ssl-trace              no ASYNC job machinery, no trace text
 #   no-dsa no-dh no-psk no-srp         no key exchange families the client cannot offer
 #   no-err no-filenames                no error string table, no source file names in errors
-#   no-asm                             C fallbacks only, no nasm dependency
 #   no-legacy no-comp no-ssl3          no legacy provider, no compression, no SSLv3
 #   no-weak-ssl-ciphers no-autoload-config no-multiblock
-#   no-sm2 no-sm3 no-sm4 no-whirlpool no-camellia no-seed no-aria
+#   no-sm2 no-sm3 no-sm4 no-whirlpool no-camellia no-seed no-aria no-blake2
 #   no-bf no-cast no-des no-rc2 no-rc4 no-md2 no-md4 no-rmd160 no-idea no-mdc2 no-rc5
 #   no-cms no-ts no-ocsp no-ct no-gost no-nextprotoneg no-ec2m no-capieng
 #   no-ml-dsa no-ml-kem no-slh-dsa     no post-quantum algorithms
+#   no-stdio                           no BIO over FILE*: every BIO in use is in memory
+#   no-cmp no-http                     no CMP protocol, no HTTP client for CRL/OCSP
+#   no-ui no-ui-console                no prompt/UI layer; nothing here takes a passphrase
+#   no-ssl3-method no-tls1-method      no per-version accessors; only TLS_method is called
+#     no-tls1_1-method no-tls1_2-method
+#   no-fips no-afalgeng                no FIPS provider, no AF_ALG engine
+#
+# Verified against 3.5.1: `no-md5` and `no-tls1_3-method` are not accepted, everything else
+# above is. MD5 therefore stays compiled in and is reachable from the TLS 1.2 PRF, which is
+# fine since nothing here negotiates below 1.3 anyway.
+#
+# asm is deliberately OFF, which is counter-intuitive for a speed target but right for a
+# size one. Two reasons: the C fallbacks are compiled regardless (they serve CPUs without
+# AES-NI), so asm means carrying both implementations; and MASM objects carry no COMDATs,
+# so /Gy cannot give /OPT:REF anything to work with and one referenced symbol links the
+# whole perlasm blob.
 #
 # no-err and no-dh are the only ones with a behavioural cost: errors become numeric codes
 # rather than strings, and a client that only offers finite-field DHE cannot negotiate.
+# no-stdio additionally requires the libhv patch in dependencies/libhv, which removes its
+# four file-based SSL_CTX loaders.
 option(EOSEMULATOR_OPENSSL_MINIMAL
-    "Also drop error strings, deprecated 1.x shims and TLS 1.0/1.1" OFF)
+    "Also drop error strings, deprecated 1.x shims and TLS 1.0/1.1" ON)
+
+# Drops RSA entirely. ECDSA P-256 is the only certificate path left, so the RSA-2048
+# fallback in self_signed_cert.cpp compiles out too (it is guarded on OPENSSL_NO_RSA).
+option(EOSEMULATOR_OPENSSL_EC_ONLY "Drop RSA; ECDSA P-256 only" OFF)
 
 set(_configure_args
     Configure VC-WIN64A
     no-shared no-tests no-apps no-docs no-asm no-makedepend no-unit-test
     "--prefix=${_openssl_install}" --libdir=lib
-    no-legacy no-engine no-dso no-module no-comp no-ssl3 no-weak-ssl-ciphers
+    no-legacy no-engine no-dso no-module no-hw no-comp no-ssl3 no-weak-ssl-ciphers
     no-autoload-config
-    no-quic no-dtls no-dgram no-srtp no-ssl-trace no-async no-ui-console
-    no-err no-filenames no-multiblock
+    no-quic no-dtls no-dgram no-srtp no-ssl-trace no-async no-ui no-ui-console
+    no-err no-filenames no-multiblock no-stdio
     no-dsa no-dh no-psk no-srp no-nextprotoneg no-capieng no-ec2m
-    no-sm2 no-sm3 no-sm4 no-whirlpool no-camellia no-seed no-aria
+    no-sm2 no-sm3 no-sm4 no-whirlpool no-camellia no-seed no-aria no-blake2
     no-bf no-cast no-des no-rc2 no-rc4 no-md2 no-md4 no-rmd160 no-idea no-mdc2 no-rc5
     no-cms no-ts no-ocsp no-ct no-gost
+    no-cmp no-http
+    no-ssl3-method no-tls1-method no-tls1_1-method no-tls1_2-method
+    no-fips no-afalgeng
     no-ml-dsa no-ml-kem no-slh-dsa)
 
 if(EOSEMULATOR_OPENSSL_MINIMAL)
     list(APPEND _configure_args no-deprecated no-tls1 no-tls1_1)
+endif()
+
+if(EOSEMULATOR_OPENSSL_EC_ONLY)
+    list(APPEND _configure_args no-rsa)
 endif()
 
 # /W0 /WX- from the top-level file, so OpenSSL's own warnings stay out of the build log.
@@ -285,9 +335,10 @@ endif()
 
 # The Makefile alone is not enough to know the tree is current: editing the flag list
 # regenerates it but leaves every existing .obj built with the old options, which is how a
-# flag change can look applied and change nothing. Stamp the exact argument set and clean
-# whenever it differs.
-string(SHA256 _args_hash "${_configure_args}")
+# flag change can look applied and change nothing. Stamp the exact argument set *and* the
+# CL flags (the CL set carries /GL, /Z7, /O1 and the small-footprints define) and clean
+# whenever either differs.
+string(SHA256 _args_hash "${_configure_args}${_openssl_cl_extra}")
 set(_args_stamp "${CMAKE_BINARY_DIR}/openssl-configure.sha256")
 
 set(_needs_configure FALSE)
@@ -319,15 +370,35 @@ if(_needs_configure)
             break()
         endif()
 
-        if("${_configure_out}${_configure_err}" MATCHES "Unsupported options: ([^\r\n]+)"
+        set(_configure_output "${_configure_out}${_configure_err}")
+
+        if("${_configure_output}" MATCHES "Unsupported options: ([^\r\n]+)"
            AND _configure_attempt LESS 12)
             string(STRIP "${CMAKE_MATCH_1}" _unsupported)
             separate_arguments(_unsupported_list UNIX_COMMAND "${_unsupported}")
-            message(STATUS "OpenSSL rejected ${_unsupported_list}, retrying without them")
+
+            # Configure separates the names with ", ". separate_arguments splits on the
+            # space, so the commas survive on every element but the last and the entries
+            # would never match the ones in _configure_args — the same rejection then
+            # repeated until the attempt cap. Strip the separators here.
+            set(_rejected_list "")
             foreach(_rejected IN LISTS _unsupported_list)
-                list(REMOVE_ITEM _configure_args "${_rejected}")
+                string(REGEX REPLACE "[,;]+$" "" _rejected "${_rejected}")
+                if(_rejected)
+                    list(APPEND _rejected_list "${_rejected}")
+                endif()
             endforeach()
-            continue()
+
+            if(_rejected_list)
+                message(STATUS "OpenSSL rejected ${_rejected_list}, retrying without them")
+                foreach(_rejected IN LISTS _rejected_list)
+                    list(REMOVE_ITEM _configure_args "${_rejected}")
+                endforeach()
+                continue()
+            endif()
+
+            # Nothing parsed out: retrying unchanged would spin, so fall through.
+            message(WARNING "OpenSSL reported unsupported options but none parsed: ${_unsupported}")
         endif()
 
         message(FATAL_ERROR
@@ -376,3 +447,9 @@ target_link_libraries(eosemulator_openssl INTERFACE
     OpenSSL::SSL OpenSSL::Crypto
     ws2_32 crypt32 advapi32 bcrypt)
 add_dependencies(eosemulator_openssl openssl_build)
+
+# libhv installs an export set (install(EXPORT libhvConfig)) that carries hv_static, and
+# hv_static now names this target. Generate fails on "requires target eosemulator_openssl
+# that is not in any export set" unless the target joins the same set. The imported
+# OpenSSL::SSL/Crypto below it are exempt from the check.
+install(TARGETS eosemulator_openssl EXPORT libhvConfig)

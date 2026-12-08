@@ -125,10 +125,12 @@ std::string bootstrapper::current_secret() {
 	return bootstrapper::secret;
 }
 
-void bootstrapper::prepare_identity(const std::string& directory) {
-	bootstrapper::directory = directory;
+// Parameter is `dir`, not `directory`: bootstrapper::directory is a global, and /W4 flags
+// the shadow.
+void bootstrapper::prepare_identity(const std::string& dir) {
+	bootstrapper::directory = dir;
 
-	const auto path = directory + "\\server.json";
+	const auto path = dir + "\\server.json";
 	const auto text = utils::read_file(path);
 
 	nlohmann::json config = nlohmann::json::object();
@@ -296,10 +298,11 @@ void bootstrapper::teardown_eos() {
 	PLOGI.printf("Client gone, AntiCheat session and platform released");
 }
 
+// No trailing return: emulator_loop() ends in ExitProcess, which MSVC follows through the
+// local definition, so the end of this body is already unreachable.
 int bootstrapper::Dummy_WinMain() {
 	PLOGI.printf("UnityMain parked, starting the emulator");
 	emulator_loop();
-	return 0;
 }
 
 void bootstrapper::emulator_loop() {
@@ -392,20 +395,22 @@ bool bootstrapper::hook_winmain() {
 	return true;
 }
 
-void bootstrapper::main(int tcp_port, int http_port) {
-	bootstrapper::tcp_port = tcp_port;
-	bootstrapper::http_port = http_port;
+// Parameters are `tcp` and `http`: bootstrapper::tcp_port and bootstrapper::http_port are
+// globals, and /W4 flags the shadow.
+void bootstrapper::main(int tcp, int http) {
+	bootstrapper::tcp_port = tcp;
+	bootstrapper::http_port = http;
 
-	const auto directory = utils::executable_directory();
-	if (directory.empty()) {
+	const auto dir = utils::executable_directory();
+	if (dir.empty()) {
 		PLOGF.printf("Could not resolve the executable directory, cannot load the SDK");
 		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);
 		return;
 	}
 
-	prepare_identity(directory);
+	prepare_identity(dir);
 
-	const std::string sdk_path = directory + "\\" + EOS_SDK_RELATIVE_PATH;
+	const std::string sdk_path = dir + "\\" + EOS_SDK_RELATIVE_PATH;
 	if (LoadLibraryA(sdk_path.c_str()) == nullptr) {
 		PLOGF.printf("Failed to load %s (error %lu)", sdk_path.c_str(), GetLastError());
 		utils::wait_for_acknowledge(ACKNOWLEDGE_SECONDS);

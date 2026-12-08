@@ -54,9 +54,3 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "Source Files" FILES
     sock/websocket_client.cpp
     sock/websocket_client.h
 )
-
-target_link_libraries(EOSSDK-Win64-Shipping PRIVATE
-    eosemulator_base
-    hv_static
-    crashlog
-)

@@ -120,7 +120,9 @@ void http_server::init() {
 	PLOGE.printf("HTTP task endpoint could not bind");
 }
 
-void http_server::run(int port) {
-	http_server::port = port;
+// Parameter is `listen_port`, not `port`: http_server::port is a member, and /W4 flags the
+// shadow.
+void http_server::run(int listen_port) {
+	http_server::port = listen_port;
 	std::thread(init).detach();
 }
