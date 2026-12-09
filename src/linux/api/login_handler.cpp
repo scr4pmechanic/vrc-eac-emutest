@@ -59,6 +59,24 @@ namespace {
 		return response;
 	}
 
+	// Logged by the handler rather than the callback: the replay path calls the callback
+	// too, so logging there printed a second "successful" line for one login.
+	void log_login_result(const std::shared_ptr<login_response>& response) {
+		if (response == nullptr) {
+			PLOGE.printf("Login produced no response");
+			return;
+		}
+
+		if (response->result_code == EOS_Success) {
+			PLOGI.printf("Login successful: product_user_id=%llu",
+				static_cast<unsigned long long>(response->local_user_id));
+			return;
+		}
+
+		PLOGE.printf("Login failed: %d (continuance=%llu)", response->result_code,
+			static_cast<unsigned long long>(response->continuance_token));
+	}
+
 	// The token is a JWT minted fresh per call: same subject, different nonce. The
 	// payload opens with the stable user id, so a prefix identifies the caller.
 	std::string make_login_key(const login_request& request) {
@@ -75,9 +93,10 @@ namespace {
 		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, LOGIN_KEY_PREFIX);
 	}
 
-	// The account id behind the connection: the "sub" claim of the JWT payload. Best
-	// effort only, since the payload is base64url and anything can be in it.
-	std::string jwt_subject(const std::string& token) {
+	// The account behind the connection, from the JWT payload. VRChat mints `id` (a
+	// usr_<uuid>); `sub` and `userId` are accepted in case that changes. Best effort
+	// only, since the payload is base64url and anything can be in it.
+	std::string jwt_account(const std::string& token) {
 		const auto first = token.find('.');
 		if (first == std::string::npos) {
 			return {};
@@ -99,11 +118,20 @@ namespace {
 			const auto decoded = base64::decode_into<std::vector<char>>(payload);
 			const auto json = nlohmann::json::parse(std::string(decoded.begin(), decoded.end()));
 
-			if (!json.is_object() || !json.contains("sub") || !json["sub"].is_string()) {
+			if (!json.is_object()) {
 				return {};
 			}
 
-			return json["sub"].get<std::string>();
+			for (const char* claim : { "sub", "id", "userId" }) {
+				if (json.contains(claim) && json[claim].is_string()) {
+					const auto value = json[claim].get<std::string>();
+					if (!value.empty()) {
+						return value;
+					}
+				}
+			}
+
+			return {};
 		} catch (const std::exception&) {
 			return {};
 		}
@@ -111,15 +139,6 @@ namespace {
 }
 
 void EOS_CALL request_login_callback(const EOS_Connect_LoginCallbackInfo* data) {
-	if (data->ResultCode == EOS_Success) {
-		PLOGI.printf("Login successful: product_user_id=%llu",
-			static_cast<unsigned long long>(data->LocalUserId));
-	} else {
-		PLOGE.printf("Login failed: %d (continuance=%llu)",
-			data->ResultCode,
-			static_cast<unsigned long long>(data->ContinuanceToken));
-	}
-
 	auto response = std::make_shared<login_response>();
 	response->result_code = data->ResultCode;
 	response->local_user_id = data->LocalUserId;
@@ -154,15 +173,23 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		replay.ContinuanceToken = last_result->continuance_token;
 		replay.ClientData = &replay_lock;
 		request_login_callback(&replay);
-		return replay_lock.wait();
+
+		auto replayed = replay_lock.wait();
+		log_login_result(replayed);
+		return replayed;
 	}
 
 	if (!cache_key.empty() && last_result_valid) {
-		// Only reachable on a key change or after the window: an account switch, or a
-		// retry that arrived too late. The key is short, so the line stays readable.
-		PLOGD.printf("Login cache miss: key='%s' cached='%s' age=%lld ms",
-			cache_key.c_str(), last_key.c_str(),
-			static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(now - last_result_time).count()));
+		// Two distinct reasons to get here: the account changed, or the same account came
+		// back after the window. The first is worth seeing, the second is routine.
+		const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_result_time);
+		if (cache_key == last_key) {
+			PLOGD.printf("Cached login expired (%lld ms), re-authenticating",
+				static_cast<long long>(age.count()));
+		} else {
+			PLOGD.printf("Login account changed: key='%s' cached='%s'",
+				cache_key.c_str(), last_key.c_str());
+		}
 	}
 
 	// One line plus the token at verbose. The full JWT at info was a 351 character
@@ -175,10 +202,10 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
 	}
 
-	// Held as a std::string rather than read off the nullable wrapper later: the subject
-	// is only a candidate, and the resolved product user id below usually wins.
+	// Held as a std::string rather than read off the nullable wrapper later: the account
+	// is only a candidate, and the resolved product user id below is the fallback.
 	const std::string token_account = request_login->has_credentials
-		? jwt_subject(request_login->credentials.Token.c_str())
+		? jwt_account(request_login->credentials.Token.c_str())
 		: std::string();
 
 	const std::string requested_display = request_login->has_login_info
@@ -245,12 +272,12 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	}
 
 	auto response = lock.get();
+	log_login_result(response);
 
-	// Who logged in. The credential is an opaque OpenID token, so the subject is often
-	// unreadable and the display name only exists on the login-info path; neither is
-	// allowed to stay the literal 'unknown'. The product user id is always present on a
-	// success, so it is the fallback. Logged here rather than before the attempt because
-	// that is the first point it can be accurate.
+	// Who logged in. The account is the token's user claim, which is stable per VRChat
+	// account; the product user id is the fallback when the payload is unreadable. Logged
+	// here rather than before the attempt because that is the first point it can be
+	// accurate.
 	const std::string account = !token_account.empty()
 		? token_account
 		: (response && response->local_user_id != 0

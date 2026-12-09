@@ -230,6 +230,24 @@ typedef struct epoll_ctx_s {
     message(STATUS "libhv: patched event/epoll.c (epoll handle type)")
 endif()
 
+# --- event/nio.c: the abandoned first socket is not an error --------------------
+# WebSocketClient::open() opens a socket, starts the TLS handshake, drops it and opens
+# another; the server's accept on the first one therefore always fails with
+# SSL_ERROR_SSL and libhv reports it at error on every single connection. Demoted to a
+# warning. REGEX REPLACE so the match does not depend on the surrounding statement.
+eosemulator_patch_libhv("event/nio.c" "hlogw\\(\"ssl handshake failed")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogw\\(\"ssl handshake failed")
+    string(REGEX REPLACE "hloge\\(\"ssl handshake failed" "hlogw(\"ssl handshake failed"
+        _nio "${EOSEMULATOR_LIBHV_PATCHED}")
+
+    if(_nio MATCHES "hlogw\\(\"ssl handshake failed")
+        file(WRITE "${libhv_SOURCE_DIR}/event/nio.c" "${_nio}")
+        message(STATUS "libhv: patched event/nio.c (handshake failure severity)")
+    else()
+        message(WARNING "libhv: event/nio.c handshake message not found, severity unchanged")
+    endif()
+endif()
+
 # --- CMakeLists.txt: quiet the OpenSSL lookup ----------------------------------
 # libhv calls find_package(OpenSSL) with no QUIET. At this point the bundled archives have
 # not been built, so the lookup always reports a miss that the root CMakeLists repairs by

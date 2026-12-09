@@ -38,7 +38,7 @@ namespace {
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 
 	// Long enough to cover a relaunch, which measured 12 s from close to reconnect here.
-	// Shorter than that released the platform and forced a full re-create for nothing.
+	// Shorter than that released the platform and forced a full EOS re-create for nothing.
 	constexpr auto CLIENT_GRACE = std::chrono::seconds(20);
 
 	// A new client process handshakes milliseconds after the replay that already built the
@@ -53,6 +53,11 @@ namespace {
 	bool teardown_pending = false;
 	std::chrono::steady_clock::time_point disconnected_at{};
 	std::chrono::steady_clock::time_point connected_at{};
+
+	// The disconnect path releases the platform's anticheat handle, so by the time the
+	// grace window expires get_anticheat_client_interface() answers 0 and teardown has
+	// nothing left to end the session with. Sampled while the session is live instead.
+	EOS_HAntiCheatClient last_anticheat_interface = 0;
 
 	std::string generate_secret() {
 		std::random_device device;
@@ -267,6 +272,7 @@ void bootstrapper::ensure_certificate() {
 void bootstrapper::teardown_eos() {
 	if (!eos_platform::is_platform_created()) {
 		PLOGD.printf("Client dropped before the platform was created, nothing to tear down");
+		last_anticheat_interface = 0;
 		return;
 	}
 
@@ -278,19 +284,27 @@ void bootstrapper::teardown_eos() {
 		return;
 	}
 
-	anticheat_notification::clear_message_to_server_bound();
+	// Sampled handle, not the live getter: the disconnect path has already released it by
+	// the time the grace window expires. Ending first, then unbinding, is the order EOS
+	// expects.
+	if (last_anticheat_interface != 0) {
+		PLOGD.printf("Ending the AntiCheat session before teardown");
 
-	const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
-	if (anticheat_interface != 0 && eos_anticheat::is_session_active()) {
 		EOS_AntiCheatClient_EndSessionOptions options{};
 		options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-		const auto result = eos_anticheat::end_session(anticheat_interface, options);
+		const auto result = eos_anticheat::end_session(last_anticheat_interface, options);
 		if (result != EOS_Success) {
 			PLOGD.printf("Teardown EndSession returned %d", result);
 		}
+	} else {
+		// Worth seeing: it means the session is left for release_platform to imply.
+		PLOGW.printf("No anticheat handle was ever sampled, the session is not ended explicitly");
 	}
 
+	anticheat_notification::clear_message_to_server_bound();
+
 	eos_platform::release_platform();
+	last_anticheat_interface = 0;
 
 	// The session is over, so the secret that belonged to it goes too.
 	clear_secret();
@@ -298,11 +312,15 @@ void bootstrapper::teardown_eos() {
 	PLOGI.printf("Client gone, AntiCheat session and platform released");
 }
 
-// No trailing return: emulator_loop() ends in ExitProcess, which MSVC follows through the
-// local definition, so the end of this body is already unreachable.
 int bootstrapper::Dummy_WinMain() {
 	PLOGI.printf("UnityMain parked, starting the emulator");
+
 	emulator_loop();
+
+	// ExitProcess is declared __declspec(noreturn), so the compiler honours it with
+	// optimization off as well as on. That is what satisfies C4716 at /Od without a
+	// return statement that a Release build would then report as unreachable (C4702).
+	ExitProcess(0);
 }
 
 void bootstrapper::emulator_loop() {
@@ -347,6 +365,17 @@ void bootstrapper::emulator_loop() {
 
 		if (connected) {
 			websocket_server::tick();
+
+			// Sampled every tick while the socket is up: once it closes, the disconnect
+			// path takes the handle away and teardown could no longer reach it. Guarded on
+			// the platform because the getter warns when asked before creation, and the
+			// first packets arrive ahead of the create_platform replay.
+			if (eos_platform::is_platform_created()) {
+				const auto live_interface = eos_platform::get_anticheat_client_interface();
+				if (live_interface != 0) {
+					last_anticheat_interface = live_interface;
+				}
+			}
 		}
 
 		if (eos::is_eos_initialized() && eos_platform::is_platform_created()) {
@@ -356,11 +385,10 @@ void bootstrapper::emulator_loop() {
 		Sleep(FRAME_MS);
 	}
 
+	// The exit lives in Dummy_WinMain, the only caller.
 	stopped = true;
 	PLOGI.printf("Main loop stopped, exiting");
 	utils::flush_logging();
-
-	ExitProcess(0);
 }
 
 bool bootstrapper::hook_winmain() {

@@ -1,6 +1,16 @@
 cmake_minimum_required(VERSION 3.29)
 project(EOSEmulator LANGUAGES C CXX)
 
+# `cmake --build build --config Release` is ignored by single-config generators (Ninja,
+# Makefiles): the type comes from CMAKE_BUILD_TYPE, which defaults to empty. Empty means no
+# /O flag at all, so every $<CONFIG:Release> block below is inert and the artefacts are
+# debug builds. Default to Release when nothing was chosen so the usual command does what
+# it reads as; an explicit -DCMAKE_BUILD_TYPE still wins.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    message(STATUS "No build type was set on a single-config generator; using Release")
+endif()
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
