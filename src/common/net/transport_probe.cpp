@@ -95,7 +95,10 @@ transport::kind transport::probe(const std::string& host, const int port, const 
 	// the loop only fails when nothing went out.
 	const std::string request = "GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
 	size_t sent = 0;
-	while (sent < request.size()) {
+	// dial() leaves the socket non-blocking (it needed that to time out the connect), so a
+	// momentarily full send buffer fails immediately with EWOULDBLOCK instead of blocking;
+	// wait for writability the same way the recv loop below waits for readability.
+	while (sent < request.size() && ready(socket, false, timeout_ms)) {
 		const int result = send(socket, request.data() + sent,
 			static_cast<int>(request.size() - sent), 0);
 		if (result <= 0) {

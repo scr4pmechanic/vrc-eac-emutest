@@ -43,9 +43,10 @@ void login_request::deserialize(nlohmann::json const& json) {
 		const auto credentials_json = extract_object(json, "credentials");
 
 		credentials.ApiVersion = credentials_json.value("ApiVersion", 0);
-		nullable_string token;
-		json_helper::deserialize(credentials_json, "Token", token);
-		credentials.Token = token.c_str();
+		// token_storage_ is a member (not a local): credentials.Token points into it, and
+		// it must outlive this function so that pointer stays valid for callers.
+		json_helper::deserialize(credentials_json, "Token", token_storage_);
+		credentials.Token = token_storage_.c_str();
 		credentials.Type = credentials_json.value("Type", 0);
 	}
 
@@ -54,13 +55,12 @@ void login_request::deserialize(nlohmann::json const& json) {
 		const auto login_info_json = extract_object(json, "user_login_info");
 
 		user_login_info.ApiVersion = login_info_json.value("ApiVersion", 0);
-		nullable_string display_name;
-		json_helper::deserialize(login_info_json, "DisplayName", display_name);
-		user_login_info.DisplayName = display_name.c_str();
+		// Same lifetime reasoning as credentials.Token above.
+		json_helper::deserialize(login_info_json, "DisplayName", display_name_storage_);
+		user_login_info.DisplayName = display_name_storage_.c_str();
 
-		nullable_string nsa_id_token;
-		json_helper::deserialize(login_info_json, "NsaIdToken", nsa_id_token);
-		user_login_info.NsaIdToken = nsa_id_token.c_str();
+		json_helper::deserialize(login_info_json, "NsaIdToken", nsa_id_token_storage_);
+		user_login_info.NsaIdToken = nsa_id_token_storage_.c_str();
 	}
 }
 

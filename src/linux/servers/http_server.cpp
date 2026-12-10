@@ -99,6 +99,7 @@ void http_server::init() {
 			PLOGI.printf("HTTP task endpoint listening with TLS on %s:%d", host.c_str(), port);
 		} else {
 			server.setPort(port);
+			PLOGI.printf("HTTP task endpoint listening in plaintext on %s:%d", host.c_str(), port);
 		}
 
 		const int result = server.run();

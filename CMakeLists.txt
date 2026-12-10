@@ -246,8 +246,6 @@ add_library(eosemulator_common OBJECT
     src/common/sys/text.cpp
     src/common/sys/text.h
 
-    src/common/config/identity.cpp
-    src/common/config/identity.h
     src/common/config/json_config.cpp
     src/common/config/json_config.h
 

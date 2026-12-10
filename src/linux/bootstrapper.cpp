@@ -51,7 +51,6 @@ namespace {
 
 	constexpr size_t SECRET_LENGTH = 32;
 
-	std::mutex publish_mutex;
 	std::mutex secret_mutex;
 
 	bool teardown_pending = false;

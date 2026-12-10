@@ -13,9 +13,9 @@
 
 struct notify_message_to_server_callback {
 	EOS_NotificationId id = 0;
-	EOS_AntiCheatClient_AddNotifyMessageToServerOptions options;
-	void* client_data;
-	EOS_AntiCheatClient_OnMessageToServerCallback notification_fn;
+	EOS_AntiCheatClient_AddNotifyMessageToServerOptions options{};
+	void* client_data = nullptr;
+	EOS_AntiCheatClient_OnMessageToServerCallback notification_fn = nullptr;
 };
 
 class client_packet_handler : public packet_handler {

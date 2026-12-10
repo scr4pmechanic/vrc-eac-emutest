@@ -71,7 +71,7 @@ DummyEOS_Connect_AddNotifyAuthExpiration(EOS_HConnect, const EOS_Connect_AddNoti
 
 EOS_DECLARE_FUNC(void)
 DummyEOS_Connect_RemoveNotifyAuthExpiration(EOS_HConnect, const EOS_NotificationId InId) {
-	auth_expiration.remove("AddNotifyAuthExpiration", InId);
+	auth_expiration.remove("RemoveNotifyAuthExpiration", InId);
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
@@ -81,7 +81,7 @@ DummyEOS_Connect_AddNotifyLoginStatusChanged(EOS_HConnect, const EOS_Connect_Add
 
 EOS_DECLARE_FUNC(void)
 DummyEOS_Connect_RemoveNotifyLoginStatusChanged(EOS_HConnect, const EOS_NotificationId InId) {
-	login_status.remove("AddNotifyLoginStatusChanged", InId);
+	login_status.remove("RemoveNotifyLoginStatusChanged", InId);
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
@@ -91,7 +91,7 @@ DummyEOS_Achievements_AddNotifyAchievementsUnlocked(EOS_HAchievements, const EOS
 
 EOS_DECLARE_FUNC(void)
 DummyEOS_Achievements_RemoveNotifyAchievementsUnlocked(EOS_HAchievements, const EOS_NotificationId InId) {
-	achievements_unlocked.remove("AddNotifyAchievementsUnlocked", InId);
+	achievements_unlocked.remove("RemoveNotifyAchievementsUnlocked", InId);
 }
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
@@ -101,5 +101,5 @@ DummyEOS_Achievements_AddNotifyAchievementsUnlockedV2(EOS_HAchievements, const E
 
 EOS_DECLARE_FUNC(void)
 DummyEOS_Achievements_RemoveNotifyAchievementsUnlockedV2(EOS_HAchievements, const EOS_NotificationId InId) {
-	achievements_unlocked_v2.remove("AddNotifyAchievementsUnlockedV2", InId);
+	achievements_unlocked_v2.remove("RemoveNotifyAchievementsUnlockedV2", InId);
 }

@@ -47,9 +47,12 @@ public:
 			PLOGE.printf("string of %zu bytes exceeds the int32 length field, clamping", length);
 		}
 
-		// Clamped, not just reported: the cast alone wraps to a negative field.
-		write_as<int32_t>(static_cast<int32_t>((std::min)(length, limit)));
-		write(string.c_str(), length);
+		// Clamped, not just reported: the cast alone wraps to a negative field. The byte
+		// count written below must match the field exactly, or everything after this string
+		// in the frame desyncs for the reader.
+		const size_t clamped = (std::min)(length, limit);
+		write_as<int32_t>(static_cast<int32_t>(clamped));
+		write(string.c_str(), clamped);
 	}
 
 	[[nodiscard]] ::buffer as_buffer() const {

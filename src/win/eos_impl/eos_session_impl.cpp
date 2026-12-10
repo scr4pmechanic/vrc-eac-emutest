@@ -91,18 +91,23 @@ DummyEOS_Connect_Login(EOS_HConnect, const EOS_Connect_LoginOptions* options, vo
 	auto request = std::make_shared<login_request>();
 	request->api_version = options->ApiVersion;
 
+	// Assigned straight from `options`, not round-tripped through a temporary
+	// nullable_string: nullable_string(x).c_str() dangles the instant that statement ends
+	// -- the temporary is destroyed before serialize() (called inside send_request() below)
+	// ever reads credentials.Token/user_login_info.DisplayName/NsaIdToken. The pointers
+	// below stay valid because `options` itself is guaranteed valid for this whole call.
 	request->has_credentials = options->Credentials != nullptr;
 	if (options->Credentials != nullptr) {
 		request->credentials.ApiVersion = options->Credentials->ApiVersion;
-		request->credentials.Token = nullable_string(options->Credentials->Token).c_str();
+		request->credentials.Token = options->Credentials->Token;
 		request->credentials.Type = options->Credentials->Type;
 	}
 
 	request->has_login_info = options->UserLoginInfo != nullptr;
 	if (options->UserLoginInfo != nullptr) {
 		request->user_login_info.ApiVersion = options->UserLoginInfo->ApiVersion;
-		request->user_login_info.DisplayName = nullable_string(options->UserLoginInfo->DisplayName).c_str();
-		request->user_login_info.NsaIdToken = nullable_string(options->UserLoginInfo->NsaIdToken).c_str();
+		request->user_login_info.DisplayName = options->UserLoginInfo->DisplayName;
+		request->user_login_info.NsaIdToken = options->UserLoginInfo->NsaIdToken;
 	}
 
 	PLOGI.printf("Requesting login to proxy");
