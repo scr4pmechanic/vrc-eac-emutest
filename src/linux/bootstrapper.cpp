@@ -39,7 +39,12 @@ namespace {
 
 	// Long enough to cover a relaunch, which measured 12 s from close to reconnect here.
 	// Shorter than that released the platform and forced a full EOS re-create for nothing.
-	constexpr auto CLIENT_GRACE = std::chrono::seconds(20);
+	//
+	// A tunnel flap on a high-latency link measured 16 s from close to reconnect with the
+	// 2 s connect timeout already in place, and that is the case this window is for, so 20 s
+	// left no margin at all. The client's own detection is 10 s on top of that, which is why
+	// the total budget has to be this large.
+	constexpr auto CLIENT_GRACE = std::chrono::seconds(45);
 
 	// A new client process handshakes milliseconds after the replay that already built the
 	// platform; rebuilding it is a full EOS re-create per launch.
@@ -53,6 +58,12 @@ namespace {
 	bool teardown_pending = false;
 	std::chrono::steady_clock::time_point disconnected_at{};
 	std::chrono::steady_clock::time_point connected_at{};
+
+	// When the platform appeared, sampled from the loop. The freshness guard used to read
+	// connected_at, but a reconnect refreshes that, so a relaunch arriving just after one
+	// looked like it had built the platform itself.
+	std::chrono::steady_clock::time_point platform_created_at{};
+	bool was_platform_created = false;
 
 	// The disconnect path releases the platform's anticheat handle, so by the time the
 	// grace window expires get_anticheat_client_interface() answers 0 and teardown has
@@ -185,8 +196,8 @@ void bootstrapper::prepare_identity(const std::string& dir) {
 		}
 	}
 
-	// Memory only: issued to the client in the handshake and rotated per process.
-	rotate_secret();
+	// Minted at the handshake instead of here: the client sends no proof on its first
+	// connection, so rotating now only produced a secret the handshake immediately replaced.
 
 	// The single TLS switch. An old require_tls is folded in once and then dropped.
 	const bool legacy_require = config.contains("require_tls") && config["require_tls"].is_boolean()
@@ -269,18 +280,14 @@ void bootstrapper::ensure_certificate() {
 		hosts.size(), tls::fingerprint(bootstrapper::material).c_str());
 }
 
+// Ends the session and drops everything bound to it. Deliberately does not release the
+// platform: a replaced client process replayed EOS_Initialize and EOS_Platform_Create
+// already, and both skip while a platform exists, so releasing it here would leave nothing
+// to rebuild it. The caller decides whether the platform also goes.
 void bootstrapper::teardown_eos() {
 	if (!eos_platform::is_platform_created()) {
 		PLOGD.printf("Client dropped before the platform was created, nothing to tear down");
 		last_anticheat_interface = 0;
-		return;
-	}
-
-	// The platform was built for the connection that is still open, so rebuilding it would
-	// cost a full EOS re-create.
-	if (connected_at.time_since_epoch().count() != 0
-		&& std::chrono::steady_clock::now() - connected_at < FRESH_CLIENT_WINDOW) {
-		PLOGD.printf("Platform is newer than the connection, keeping it");
 		return;
 	}
 
@@ -297,19 +304,17 @@ void bootstrapper::teardown_eos() {
 			PLOGD.printf("Teardown EndSession returned %d", result);
 		}
 	} else {
-		// Worth seeing: it means the session is left for release_platform to imply.
+		// Worth seeing: it means the session is left for the platform release to imply.
 		PLOGW.printf("No anticheat handle was ever sampled, the session is not ended explicitly");
 	}
 
 	anticheat_notification::clear_message_to_server_bound();
-
-	eos_platform::release_platform();
 	last_anticheat_interface = 0;
 
 	// The session is over, so the secret that belonged to it goes too.
 	clear_secret();
 
-	PLOGI.printf("Client gone, AntiCheat session and platform released");
+	PLOGI.printf("AntiCheat session ended for the departing client");
 }
 
 int bootstrapper::Dummy_WinMain() {
@@ -346,7 +351,10 @@ void bootstrapper::emulator_loop() {
 			connected_at = std::chrono::steady_clock::now();
 			if (teardown_pending) {
 				teardown_pending = false;
-				PLOGI.printf("Client reconnected inside the grace window, keeping the session (platform=%d session=%d)",
+
+				// Not "reconnected": a relaunch arrives here too, and only the handshake
+				// that follows can tell the two apart.
+				PLOGI.printf("Client connected inside the grace window, keeping the session (platform=%d session=%d)",
 					eos_platform::is_platform_created() ? 1 : 0,
 					eos_anticheat::is_session_active() ? 1 : 0);
 			} else {
@@ -361,7 +369,28 @@ void bootstrapper::emulator_loop() {
 			std::chrono::steady_clock::now() - disconnected_at >= CLIENT_GRACE) {
 			teardown_pending = false;
 			teardown_eos();
+
+			// A platform built moments ago belongs to the replay the new client already
+			// carried, so releasing it would cost a full EOS re-create per launch for
+			// nothing. Keyed on when the platform appeared, not on connected_at: a
+			// reconnect refreshes that, which made a relaunch look like it had built the
+			// platform itself.
+			if (platform_created_at.time_since_epoch().count() != 0
+				&& std::chrono::steady_clock::now() - platform_created_at < FRESH_CLIENT_WINDOW) {
+				PLOGD.printf("Platform is newer than the client process, keeping it");
+			} else if (eos_platform::is_platform_created()) {
+				eos_platform::release_platform();
+				PLOGI.printf("Client gone, platform released");
+			}
 		}
+
+		// Sampled here because the platform is built from a packet handler and nothing
+		// stamps it at the source. The freshness guard above reads this.
+		const bool platform_created = eos_platform::is_platform_created();
+		if (platform_created && !was_platform_created) {
+			platform_created_at = std::chrono::steady_clock::now();
+		}
+		was_platform_created = platform_created;
 
 		if (connected) {
 			websocket_server::tick();

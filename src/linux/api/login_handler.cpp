@@ -93,10 +93,19 @@ namespace {
 		return std::to_string(request.credentials.Type) + ":" + token.substr(payload + 1, LOGIN_KEY_PREFIX);
 	}
 
-	// The account behind the connection, from the JWT payload. VRChat mints `id` (a
-	// usr_<uuid>); `sub` and `userId` are accepted in case that changes. Best effort
-	// only, since the payload is base64url and anything can be in it.
-	std::string jwt_account(const std::string& token) {
+	// What the token says about its own holder. The account is `id` (a usr_<uuid>); `sub`
+	// and `userId` are accepted in case that changes. The display name is carried in the
+	// same payload, which is the only place it is available: the game leaves
+	// UserLoginInfo.DisplayName empty, so this used to collapse to the account id and the
+	// identity line named nobody.
+	//
+	// Best effort only, since the payload is base64url and anything can be in it.
+	struct jwt_claims {
+		std::string account_id;
+		std::string display_name;
+	};
+
+	jwt_claims jwt_claims_from(const std::string& token) {
 		const auto first = token.find('.');
 		if (first == std::string::npos) {
 			return {};
@@ -122,16 +131,29 @@ namespace {
 				return {};
 			}
 
-			for (const char* claim : { "sub", "id", "userId" }) {
+			jwt_claims claims;
+
+			for (const char* claim : { "id", "sub", "userId" }) {
 				if (json.contains(claim) && json[claim].is_string()) {
 					const auto value = json[claim].get<std::string>();
 					if (!value.empty()) {
-						return value;
+						claims.account_id = value;
+						break;
 					}
 				}
 			}
 
-			return {};
+			for (const char* claim : { "displayName", "display_name", "username", "preferred_username" }) {
+				if (json.contains(claim) && json[claim].is_string()) {
+					const auto value = json[claim].get<std::string>();
+					if (!value.empty()) {
+						claims.display_name = value;
+						break;
+					}
+				}
+			}
+
+			return claims;
 		} catch (const std::exception&) {
 			return {};
 		}
@@ -202,12 +224,13 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
 	}
 
-	// Held as a std::string rather than read off the nullable wrapper later: the account
-	// is only a candidate, and the resolved product user id below is the fallback.
-	const std::string token_account = request_login->has_credentials
-		? jwt_account(request_login->credentials.Token.c_str())
-		: std::string();
+	// Both halves of the identity come from the token. The account is only a candidate,
+	// and the resolved product user id below is its fallback.
+	const auto claims = request_login->has_credentials
+		? jwt_claims_from(request_login->credentials.Token.c_str())
+		: jwt_claims();
 
+	// What the game supplied, used only if the payload had no display name.
 	const std::string requested_display = request_login->has_login_info
 		? std::string(request_login->user_login_info.DisplayName.c_str())
 		: std::string();
@@ -274,19 +297,23 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	auto response = lock.get();
 	log_login_result(response);
 
-	// Who logged in. The account is the token's user claim, which is stable per VRChat
+	// Who logged in. The account id is the token's user claim, which is stable per VRChat
 	// account; the product user id is the fallback when the payload is unreadable. Logged
 	// here rather than before the attempt because that is the first point it can be
 	// accurate.
-	const std::string account = !token_account.empty()
-		? token_account
+	const std::string account_id = !claims.account_id.empty()
+		? claims.account_id
 		: (response && response->local_user_id != 0
 			? std::format("player_{}", static_cast<unsigned long long>(response->local_user_id))
 			: std::string("player"));
 
-	const std::string display = !requested_display.empty() ? requested_display : account;
+	// The person, not the id. The payload is preferred, then the game's own field, and the
+	// id is only the last resort.
+	const std::string display = !claims.display_name.empty()
+		? claims.display_name
+		: (!requested_display.empty() ? requested_display : account_id);
 
-	PLOGI.printf("Login identity: account='%s' display='%s'", account.c_str(), display.c_str());
+	PLOGI.printf("Login identity: account_id='%s' display='%s'", account_id.c_str(), display.c_str());
 
 	// Cache anything the game can act on: a success, or an InvalidUser carrying a
 	// continuance token. A transient error is not cached, so a real retry re-auths.

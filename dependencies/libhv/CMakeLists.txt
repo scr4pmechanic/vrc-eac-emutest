@@ -233,18 +233,40 @@ endif()
 # --- event/nio.c: the abandoned first socket is not an error --------------------
 # WebSocketClient::open() opens a socket, starts the TLS handshake, drops it and opens
 # another; the server's accept on the first one therefore always fails with
-# SSL_ERROR_SSL and libhv reports it at error on every single connection. Demoted to a
-# warning. REGEX REPLACE so the match does not depend on the surrounding statement.
-eosemulator_patch_libhv("event/nio.c" "hlogw\\(\"ssl handshake failed")
-if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogw\\(\"ssl handshake failed")
-    string(REGEX REPLACE "hloge\\(\"ssl handshake failed" "hlogw(\"ssl handshake failed"
+# SSL_ERROR_SSL and libhv reports it on every single connection. It is expected, so it
+# goes to debug. Matched on the message rather than the level, so a checkout already
+# demoted to hlogw by the previous form of this patch is picked up as well. REGEX
+# REPLACE so the match does not depend on the surrounding statement.
+eosemulator_patch_libhv("event/nio.c" "hlogd\\(\"ssl handshake failed")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogd\\(\"ssl handshake failed")
+    string(REGEX REPLACE "hlog[ewi]\\(\"ssl handshake failed" "hlogd(\"ssl handshake failed"
         _nio "${EOSEMULATOR_LIBHV_PATCHED}")
 
-    if(_nio MATCHES "hlogw\\(\"ssl handshake failed")
+    if(_nio MATCHES "hlogd\\(\"ssl handshake failed")
         file(WRITE "${libhv_SOURCE_DIR}/event/nio.c" "${_nio}")
         message(STATUS "libhv: patched event/nio.c (handshake failure severity)")
     else()
         message(WARNING "libhv: event/nio.c handshake message not found, severity unchanged")
+    endif()
+endif()
+
+# --- http/client/TcpClient.h: the connect timeout names nobody ------------------
+# The line is "[<local>] <=> [<remote>] connect timeout", and the local half is empty for
+# a dial that never bound, so a reconnect leaves a run of "[WARNING] ... connect timeout
+# [] <=> [...]" with a hole where the peer belongs. The remote half is already in the
+# bootstrapper's own reconnect logging, so this drops to debug too.
+eosemulator_patch_libhv("http/client/TcpClient.h" "hlogd\\(\"\\[%s\\] <=> \\[%s\\] connect timeout")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogd\\(\"\\[%s\\] <=> \\[%s\\] connect timeout")
+    string(REPLACE
+        "hlogw(\"[%s] <=> [%s] connect timeout\""
+        "hlogd(\"[%s] <=> [%s] connect timeout\""
+        _tcp "${EOSEMULATOR_LIBHV_PATCHED}")
+
+    if(_tcp MATCHES "hlogd\\(\"\\[%s\\] <=> \\[%s\\] connect timeout")
+        file(WRITE "${libhv_SOURCE_DIR}/http/client/TcpClient.h" "${_tcp}")
+        message(STATUS "libhv: patched http/client/TcpClient.h (connect timeout severity)")
+    else()
+        message(WARNING "libhv: TcpClient.h connect timeout line not found, severity unchanged")
     endif()
 endif()
 

@@ -12,7 +12,10 @@
 void end_session_handler::handle(std::shared_ptr<packet>) {
 	const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
 	if (anticheat_interface == 0) {
-		PLOGF.printf("Could not retrieve anticheat client interface");
+		// Shutdown and an already-ended session both land here. Not an error, but the
+		// boundary still has to be noted so the liveness clock stops.
+		PLOGD.printf("EndSession with no anticheat interface, nothing to end");
+		websocket_server::note_session_boundary();
 		return;
 	}
 

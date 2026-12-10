@@ -70,6 +70,10 @@ namespace {
 	// libhv closes the moment now - last_pong_time passes this, with no tolerance, and it is
 	// also the ping cadence. 15 s killed healthy connections over the tunnel; 30 s detects a
 	// dead process in about half the time 60 s did without going near that range.
+	//
+	// The client pings on its own 10 s cadence, so its pongs refresh this clock long before
+	// the deadline and this is now effectively a tolerance rather than a cadence. That also
+	// keeps the reconnect grace larger than detection plus redial.
 	constexpr int PING_INTERVAL_MS = 30000;
 
 	// Guarded by send_mutex.
@@ -142,19 +146,35 @@ namespace {
 		const auto generation = connection_generation_counter.fetch_add(1) + 1;
 		const auto channel_id = channel->id();
 
+		// A reconnect is accepted while the socket it replaces is still registered: libhv
+		// delivers the replacement's open before the old one's close. Left alone, the
+		// abandoned channel stayed for its whole 30 s pong deadline and every packet was
+		// broadcast to a dead socket for that long, which also inflated the delivered count
+		// performSend uses to decide a send worked. Retired here instead, so the overlap is
+		// milliseconds rather than half a minute.
+		std::vector<WebSocketChannelPtr> stale;
 		{
 			std::lock_guard lock(channels_mutex);
+			stale.swap(channels);
+			channel_peers.clear();
 			channels.push_back(channel);
 			channel_peers.emplace_back(channel_id, peer);
 		}
 
 		has_active_connection = true;
 
+		// Outside the lock: close() can deliver on_close synchronously, which takes
+		// channels_mutex again. That close finds this channel still registered and returns
+		// early, so the transport is never marked down across a reconnect.
+		for (const auto& retired : stale) {
+			retired->close();
+		}
+
 		// User-Agent is dropped: it is the same fixed Unity/Chrome string on every launch,
 		// so it only makes the line long. host still identifies which address was dialled.
-		PLOGI.printf("Client connected: peer=%s channel=%u generation=%u transport=%s host='%s'",
+		PLOGI.printf("Client connected: peer=%s channel=%u generation=%u transport=%s host='%s' retired=%zu",
 			peer.c_str(), channel_id, generation, serving_tls.load() ? "tls" : "plaintext",
-			host.c_str());
+			host.c_str(), stale.size());
 
 		// The account behind the socket is resolved on the login request, which lands on the
 		// HTTP endpoint after this. This line only says which machine opened the socket.

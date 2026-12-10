@@ -40,7 +40,10 @@ void handshake_packet_handler::handle(std::shared_ptr<packet> packet) {
 		PLOGI.printf("Handshake from a new client process (instance=%llu), starting clean",
 			static_cast<unsigned long long>(handshake->instance_id));
 
-		// Safe when nothing was created; it only logs at debug then.
+		// Safe when nothing was created; it only logs at debug then. The platform itself
+		// is left alone: this process replayed EOS_Initialize and EOS_Platform_Create
+		// already, and both skip while one exists, so releasing it would leave nothing to
+		// rebuild it.
 		bootstrapper::teardown_eos();
 
 		known_instance_id = handshake->instance_id;

@@ -1,5 +1,6 @@
 #include "begin_session_handler.h"
 
+#include <chrono>
 #include <cstdint>
 
 #include <plog/Log.h>
@@ -12,6 +13,11 @@
 #include "../notification/notify_message_to_server_handler.h"
 
 namespace {
+	// Begin arrives over the websocket and the platform is built from the replay that
+	// precedes it, so the two genuinely race. VRChat gives up on the request and tears the
+	// session down if the begin never lands, so this is bounded rather than fatal.
+	constexpr auto PLATFORM_WAIT = std::chrono::seconds(10);
+
 	EOS_AntiCheatClient_EndSessionOptions make_end_options() {
 		EOS_AntiCheatClient_EndSessionOptions options{};
 		options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
@@ -28,9 +34,21 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	auto begin_session = std::static_pointer_cast<begin_session_packet>(packet);
 
 	// EOS_HAntiCheatClient is an integer handle; 0 is "no interface".
-	const auto anticheat_interface = eos_platform::get_anticheat_client_interface();
+	EOS_HAntiCheatClient anticheat_interface = eos_platform::get_anticheat_client_interface();
 	if (anticheat_interface == 0) {
-		PLOGF.printf("Could not retrieve anticheat client interface");
+		PLOGW.printf("Anticheat client interface unavailable during BeginSession, waiting up to %llds for platform creation",
+			static_cast<long long>(PLATFORM_WAIT.count()));
+
+		if (!eos_platform::wait_for_platform_created(PLATFORM_WAIT)) {
+			PLOGE.printf("Platform was still not created after waiting, BeginSession dropped");
+			return;
+		}
+
+		anticheat_interface = eos_platform::get_anticheat_client_interface();
+	}
+
+	if (anticheat_interface == 0) {
+		PLOGE.printf("Anticheat client interface is still unavailable after waiting");
 		return;
 	}
 
