@@ -185,6 +185,22 @@ foreach(_archive IN ITEMS perl-portable.zip jom.zip)
     endif()
 endforeach()
 
+# Every FetchContent/ExternalProject populate leaves its own throwaway glue tree behind:
+# a "-subbuild" directory (the sub-CMake-project that drove the populate/clone step) next
+# to every entry under _deps, plus openssl_build's own "<name>-prefix" scaffolding
+# (src/tmp/stamp bookkeeping ExternalProject_Add creates by default). None of it is read
+# again after configure, so it is pure build-directory clutter.
+file(GLOB _eos_dep_subbuild LIST_DIRECTORIES true "${CMAKE_BINARY_DIR}/_deps/*-subbuild")
+foreach(_subbuild IN LISTS _eos_dep_subbuild)
+    if(IS_DIRECTORY "${_subbuild}")
+        file(REMOVE_RECURSE "${_subbuild}")
+    endif()
+endforeach()
+
+if(IS_DIRECTORY "${CMAKE_BINARY_DIR}/openssl_build-prefix")
+    file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/openssl_build-prefix")
+endif()
+
 # Removes what the build only needs until it has run. Not wired into ALL: the OpenSSL
 # source tree has to survive for an incremental rebuild, so this is a deliberate call.
 add_custom_target(prune

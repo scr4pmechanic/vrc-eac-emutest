@@ -178,16 +178,53 @@ find_program(EOSEMULATOR_JOM NAMES jom jom.exe
 if(NOT EOSEMULATOR_JOM AND EOSEMULATOR_DOWNLOAD_JOM)
     set(_jom_dir "${CMAKE_BINARY_DIR}/jom")
     set(_jom_exe "${_jom_dir}/jom.exe")
+    set(_jom_hash "d533c1ef49214229681e90196ed2094691e8c4a0a0bef0b2c901debcb562682b")
+
     if(NOT EXISTS "${_jom_exe}")
         set(_jom_zip "${CMAKE_BINARY_DIR}/jom.zip")
-        message(STATUS "Downloading jom for parallel OpenSSL compilation...")
-        file(DOWNLOAD "https://download.qt.io/official_releases/jom/jom_1_1_4.zip" "${_jom_zip}"
-             TLS_VERIFY ON STATUS _jom_dl_status)
-        list(GET _jom_dl_status 0 _jom_dl_code)
-        if(_jom_dl_code EQUAL 0)
+
+        # download.qt.io alone is a single host with no retry: previously a transient
+        # failure there (DNS hiccup, a slow/blocked connection, anything short of a
+        # correctable HTTP error) left jom "unavailable" with no indication why, since the
+        # old code checked only the status code and said nothing on failure. Try a couple
+        # of independent mirrors with a short timeout each, and report the real reason
+        # whenever every one of them fails so the next log explains it instead of just
+        # falling back silently.
+        set(_jom_mirrors
+            "https://download.qt.io/official_releases/jom/jom_1_1_4.zip"
+            "https://mirror.accum.se/mirror/qt.io/qtproject/official_releases/jom/jom_1_1_4.zip"
+            "https://www.nic.funet.fi/pub/mirrors/download.qt-project.org/official_releases/jom/jom_1_1_4.zip")
+
+        set(_jom_dl_ok FALSE)
+        foreach(_mirror IN LISTS _jom_mirrors)
+            message(STATUS "Downloading jom for parallel OpenSSL compilation (${_mirror})...")
+            file(DOWNLOAD "${_mirror}" "${_jom_zip}"
+                 TLS_VERIFY ON
+                 TIMEOUT 30
+                 EXPECTED_HASH "SHA256=${_jom_hash}"
+                 STATUS _jom_dl_status)
+            list(GET _jom_dl_status 0 _jom_dl_code)
+            if(_jom_dl_code EQUAL 0)
+                set(_jom_dl_ok TRUE)
+                break()
+            endif()
+
+            list(GET _jom_dl_status 1 _jom_dl_message)
+            message(STATUS "jom download from ${_mirror} failed: ${_jom_dl_message}")
+            file(REMOVE "${_jom_zip}")
+        endforeach()
+
+        if(_jom_dl_ok)
             file(ARCHIVE_EXTRACT INPUT "${_jom_zip}" DESTINATION "${_jom_dir}")
+        else()
+            message(WARNING
+                "Could not download jom from any mirror; building OpenSSL with nmake "
+                "/MP instead (slower, not fatal). Set -DEOSEMULATOR_DOWNLOAD_JOM=OFF to "
+                "silence this, or -DEOSEMULATOR_JOM=<path to jom.exe> to use one already "
+                "installed (e.g. the copy bundled with Qt Creator).")
         endif()
     endif()
+
     if(EXISTS "${_jom_exe}")
         set(EOSEMULATOR_JOM "${_jom_exe}")
     endif()

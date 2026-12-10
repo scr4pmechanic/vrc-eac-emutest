@@ -57,6 +57,12 @@ function(eosemulator_patch_libhv relative marker)
     set(path "${libhv_SOURCE_DIR}/${relative}")
     if(NOT EXISTS "${path}")
         message(WARNING "libhv patch target missing: ${path}")
+        # Clear it in the caller's scope: left stale, the caller's own
+        # "if(EOSEMULATOR_LIBHV_PATCHED AND NOT ... MATCHES ...)" check would run against
+        # whatever the *previous* successful call loaded, silently patching the wrong
+        # file's content and reporting a confusing "pattern not found" on an unrelated
+        # file instead of the real "path does not exist" cause.
+        set(EOSEMULATOR_LIBHV_PATCHED "" PARENT_SCOPE)
         return()
     endif()
 
@@ -250,23 +256,27 @@ if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogd\\(
     endif()
 endif()
 
-# --- http/client/TcpClient.h: the connect timeout names nobody ------------------
-# The line is "[<local>] <=> [<remote>] connect timeout", and the local half is empty for
-# a dial that never bound, so a reconnect leaves a run of "[WARNING] ... connect timeout
-# [] <=> [...]" with a hole where the peer belongs. The remote half is already in the
-# bootstrapper's own reconnect logging, so this drops to debug too.
-eosemulator_patch_libhv("http/client/TcpClient.h" "hlogd\\(\"\\[%s\\] <=> \\[%s\\] connect timeout")
-if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogd\\(\"\\[%s\\] <=> \\[%s\\] connect timeout")
+# --- event/nio.c: the connect timeout names nobody -----------------------------
+# This patch target used to be http/client/TcpClient.h, which does not exist in v1.3.2 --
+# the file (and the "[<local>] <=> [<remote>] connect timeout" wording it assumed) was
+# never there to patch, so this silently no-op'd on every configure. The actual line lives
+# in event/nio.c's __connect_timeout_cb as "connect timeout [%s] <=> [%s]" (message first,
+# then the two addresses). The local half is empty for a dial that never bound, so a
+# reconnect leaves a run of "[WARNING] connect timeout [] <=> [...]" with a hole where the
+# peer belongs. The remote half is already in the bootstrapper's own reconnect logging, so
+# this drops to debug too, same as the ssl-handshake-failure patch above it.
+eosemulator_patch_libhv("event/nio.c" "hlogd\\(\"connect timeout")
+if(EOSEMULATOR_LIBHV_PATCHED AND NOT EOSEMULATOR_LIBHV_PATCHED MATCHES "hlogd\\(\"connect timeout")
     string(REPLACE
-        "hlogw(\"[%s] <=> [%s] connect timeout\""
-        "hlogd(\"[%s] <=> [%s] connect timeout\""
-        _tcp "${EOSEMULATOR_LIBHV_PATCHED}")
+        "hlogw(\"connect timeout [%s] <=> [%s]\""
+        "hlogd(\"connect timeout [%s] <=> [%s]\""
+        _nio_timeout "${EOSEMULATOR_LIBHV_PATCHED}")
 
-    if(_tcp MATCHES "hlogd\\(\"\\[%s\\] <=> \\[%s\\] connect timeout")
-        file(WRITE "${libhv_SOURCE_DIR}/http/client/TcpClient.h" "${_tcp}")
-        message(STATUS "libhv: patched http/client/TcpClient.h (connect timeout severity)")
+    if(_nio_timeout MATCHES "hlogd\\(\"connect timeout")
+        file(WRITE "${libhv_SOURCE_DIR}/event/nio.c" "${_nio_timeout}")
+        message(STATUS "libhv: patched event/nio.c (connect timeout severity)")
     else()
-        message(WARNING "libhv: TcpClient.h connect timeout line not found, severity unchanged")
+        message(WARNING "libhv: nio.c connect timeout line not found, severity unchanged")
     endif()
 endif()
 
