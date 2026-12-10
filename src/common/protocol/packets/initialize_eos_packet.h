@@ -17,7 +17,7 @@ public:
 
 	void decode(read_stream& stream) override;
 
-	std::string get_name() override;
+	const char* get_name() override;
 
 	unsigned char get_id() override;
 };

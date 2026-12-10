@@ -117,17 +117,18 @@ void client_packet_handler::add_notify_message_to_server(notify_message_to_serve
 	callbacks.push_back(std::move(callback));
 }
 
+std::vector<notify_message_to_server_callback> client_packet_handler::snapshot_callbacks() {
+	std::lock_guard lock(callbacks_mutex);
+	return callbacks;
+}
+
 void client_packet_handler::replay_notify_message_to_server_bindings() {
 	auto* client = emulator_client::get_instance();
 	if (client == nullptr) {
 		return;
 	}
 
-	std::vector<notify_message_to_server_callback> snapshot;
-	{
-		std::lock_guard lock(callbacks_mutex);
-		snapshot = callbacks;
-	}
+	const auto snapshot = snapshot_callbacks();
 
 	for (const auto& callback : snapshot) {
 		auto packet = std::make_shared<notify_message_to_server_packet>();
@@ -227,11 +228,7 @@ void client_packet_handler::handle_notify_msg_to_server(std::shared_ptr<packet> 
 		return;
 	}
 
-	std::vector<notify_message_to_server_callback> snapshot;
-	{
-		std::lock_guard lock(callbacks_mutex);
-		snapshot = callbacks;
-	}
+	const auto snapshot = snapshot_callbacks();
 
 	for (auto& callback : snapshot) {
 		EOS_AntiCheatClient_OnMessageToServerCallbackInfo info{};

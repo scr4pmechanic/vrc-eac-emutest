@@ -8,7 +8,7 @@ void end_session_packet::decode(read_stream& stream) {
 	options.ApiVersion = stream.read_as<int32_t>();
 }
 
-std::string end_session_packet::get_name() {
+const char* end_session_packet::get_name() {
 	return "end_session";
 }
 

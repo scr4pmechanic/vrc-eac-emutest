@@ -13,7 +13,7 @@ public:
 
 	void serialize(nlohmann::json& json) override;
 
-	void deserialize(nlohmann::json json) override;
+	void deserialize(nlohmann::json const& json) override;
 
 	unsigned char get_id() override;
 };

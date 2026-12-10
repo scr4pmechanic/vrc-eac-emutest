@@ -28,19 +28,9 @@ std::shared_ptr<response> login_status_handler::handle(std::shared_ptr<request> 
 		return failed;
 	}
 
-	EOS_HConnect connect_interface = eos_platform::get_connect_interface();
-	if (connect_interface == 0) {
-		PLOGW.printf("Connect interface unavailable during login status query, waiting up to %llds for platform creation",
-			static_cast<long long>(PLATFORM_WAIT.count()));
-
-		// The result was ignored before, so a timeout still went on to re-ask and log
-		// the same failure twice.
-		if (eos_platform::wait_for_platform_created(PLATFORM_WAIT)) {
-			connect_interface = eos_platform::get_connect_interface();
-		} else {
-			PLOGE.printf("Platform was still not created after waiting");
-		}
-	}
+	const EOS_HConnect connect_interface = eos_platform::wait_for_interface(
+		eos_platform::get_connect_interface, PLATFORM_WAIT,
+		"Connect interface", "login status query");
 
 	auto response = std::make_shared<login_status_response>();
 	if (connect_interface == 0) {

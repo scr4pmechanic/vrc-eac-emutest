@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
 
 #include <plog/Log.h>
 
@@ -18,22 +17,14 @@
 #include "common/eos/eos_general_types.h"
 #include "common/protocol/packets/initialize_eos_packet.h"
 #include "common/utils.h"
+#include "replayable_state.h"
 
 // Windows.h defines min() and max() as macros, which turn std::min( into std::(.
 #undef min
 #undef max
 
 namespace {
-	std::mutex initialize_state_mutex;
-	bool has_initialize_state = false;
-	int32_t last_initialize_api_version = 0;
-	nullable_string last_product_name;
-	nullable_string last_product_version;
-
-	// Absent from the local header.
-	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
-	constexpr EOS_EResult RESULT_ALREADY_PENDING = static_cast<EOS_EResult>(16);
-	constexpr EOS_EResult RESULT_OPERATION_PENDING = static_cast<EOS_EResult>(100);
+	replayable_state<initialize_eos_packet> initialize_state;
 
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
 }
@@ -62,18 +53,9 @@ dummy_func() {
 }
 
 void replay_eos_initialize_if_needed() {
-	int32_t api_version = 0;
-	nullable_string product_name;
-	nullable_string product_version;
-	{
-		std::lock_guard lock(initialize_state_mutex);
-		if (!has_initialize_state) {
-			return;
-		}
-
-		api_version = last_initialize_api_version;
-		product_name = last_product_name;
-		product_version = last_product_version;
+	auto stored = initialize_state.snapshot();
+	if (!stored.has_value()) {
+		return;
 	}
 
 	auto* client = emulator_client::get_instance();
@@ -81,11 +63,7 @@ void replay_eos_initialize_if_needed() {
 		return;
 	}
 
-	auto packet = std::make_shared<initialize_eos_packet>();
-	packet->api_version = api_version;
-	packet->product_name = product_name;
-	packet->product_version = product_version;
-	client->send_packet(packet);
+	client->send_packet(std::make_shared<initialize_eos_packet>(*stored));
 	PLOGI.printf("Replayed EOS_Initialize state");
 }
 
@@ -118,13 +96,7 @@ DummyEOS_Initialize(EOS_InitializeOptions* options) {
 	}
 	client->send_packet(packet);
 
-	{
-		std::lock_guard lock(initialize_state_mutex);
-		has_initialize_state = true;
-		last_initialize_api_version = packet->api_version;
-		last_product_name = packet->product_name;
-		last_product_version = packet->product_version;
-	}
+	initialize_state.remember(*packet);
 	PLOGI.printf("EOS_Initialize handled");
 
 	return EOS_Success;
@@ -206,7 +178,7 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 		memcpy(out_buffer, response->buffer.c_str(), writable);
 		out_buffer[writable] = '\0';
 		PLOGW.printf("ProductUserId string truncated: %zu of %zu bytes (needs %zu)", writable, needed, required);
-		return RESULT_LIMIT_EXCEEDED;
+		return eos_result::LimitExceeded;
 	}
 
 	memcpy(out_buffer, response->buffer.c_str(), needed);
@@ -219,5 +191,5 @@ DummyEOS_ProductUserId_ToString(EOS_ProductUserId account_id, char* out_buffer, 
 EOS_DECLARE_FUNC(bool)
 DummyEOS_EResult_IsOperationComplete(const EOS_EResult result) {
 	// The emulator answers synchronously, so the pending family is the whole exception.
-	return result != RESULT_ALREADY_PENDING && result != RESULT_OPERATION_PENDING;
+	return result != eos_result::AlreadyPending && result != eos_result::OperationPending;
 }

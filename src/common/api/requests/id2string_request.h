@@ -1,15 +1,7 @@
 #pragma once
 
-#include <common/api/request.h>
-#include <common/eos/eos_api.h>
+#include <common/api/requests/user_id_request.h>
+#include <common/api/session_id.h>
 
-class id2string_request : public request {
-public:
-	EOS_ProductUserId user_id = 0;
-
-	void serialize(nlohmann::json& json) override;
-
-	void deserialize(nlohmann::json json) override;
-
-	unsigned char get_id() override;
-};
+// Payload is exactly one EOS_ProductUserId named "user_id"; see user_id_request.h.
+using id2string_request = user_id_request<ID2STRING_REQ_ID>;

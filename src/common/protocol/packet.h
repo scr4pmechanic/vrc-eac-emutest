@@ -14,7 +14,9 @@ public:
 
 	virtual void decode(read_stream& stream) = 0;
 
-	virtual std::string get_name() = 0;
+	// Always a compile-time string literal in every override; no reason to heap-allocate a
+	// std::string on every call just to hand back a name used for logging.
+	virtual const char* get_name() = 0;
 
 	virtual unsigned char get_id() = 0;
 };

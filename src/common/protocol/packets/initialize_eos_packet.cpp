@@ -12,7 +12,7 @@ void initialize_eos_packet::decode(read_stream& stream) {
 	product_version = stream.read_string();
 }
 
-std::string initialize_eos_packet::get_name() {
+const char* initialize_eos_packet::get_name() {
 	return "initialize_eos";
 }
 

@@ -37,7 +37,7 @@ void handshake_packet::decode(read_stream &stream) {
     }
 }
 
-std::string handshake_packet::get_name() {
+const char* handshake_packet::get_name() {
     return "handshake";
 }
 

@@ -19,10 +19,7 @@ void end_session_handler::handle(std::shared_ptr<packet>) {
 		return;
 	}
 
-	EOS_AntiCheatClient_EndSessionOptions options{};
-	options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-
-	const auto result = eos_anticheat::end_session(anticheat_interface, options);
+	const auto result = eos_anticheat::end_session(anticheat_interface, eos_anticheat::make_end_session_options());
 	if (result == EOS_Success) {
 		PLOGI.printf("AntiCheat session successfully ended");
 	} else if (result == EOS_NotConfigured) {

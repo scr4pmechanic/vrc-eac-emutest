@@ -7,7 +7,7 @@ void login_status_response::serialize(nlohmann::json& json) {
 	json["status"] = status;
 }
 
-void login_status_response::deserialize(nlohmann::json json) {
+void login_status_response::deserialize(nlohmann::json const& json) {
 	status = static_cast<EOS_ELoginStatus>(json.value("status", 0));
 }
 

@@ -1,5 +1,4 @@
 #include <memory>
-#include <mutex>
 
 #include <plog/Log.h>
 
@@ -9,6 +8,7 @@
 #include "common/protocol/packets/create_platform_packet.h"
 #include "common/utils.h"
 #include "eos_platform_impl.h"
+#include "replayable_state.h"
 
 namespace {
 	// Handles are opaque integers the game only passes back, so fixed non-null identities
@@ -17,20 +17,13 @@ namespace {
 	constexpr EOS_HConnect CONNECT_HANDLE = static_cast<EOS_HConnect>(0x30A129C4A60);
 	constexpr EOS_HAntiCheatClient ANTICHEAT_HANDLE = static_cast<EOS_HAntiCheatClient>(0x12B139C4A40);
 
-	std::mutex platform_state_mutex;
-	bool has_platform_state = false;
-	create_platform_packet last_platform_packet;
+	replayable_state<create_platform_packet> platform_state;
 }
 
 void replay_platform_create_if_needed() {
-	create_platform_packet stored_packet;
-	{
-		std::lock_guard lock(platform_state_mutex);
-		if (!has_platform_state) {
-			return;
-		}
-
-		stored_packet = last_platform_packet;
+	auto stored_packet = platform_state.snapshot();
+	if (!stored_packet.has_value()) {
+		return;
 	}
 
 	auto* client = emulator_client::get_instance();
@@ -40,7 +33,7 @@ void replay_platform_create_if_needed() {
 
 	// Nothing releases the platform on the Linux side, so create_platform_handler has to
 	// ignore duplicates; the replay recovers a Create lost with the previous transport.
-	client->send_packet(std::make_shared<create_platform_packet>(stored_packet));
+	client->send_packet(std::make_shared<create_platform_packet>(*stored_packet));
 	PLOGI.printf("Replayed EOS_Platform_Create state");
 }
 
@@ -86,11 +79,7 @@ DummyEOS_Platform_Create(EOS_Platform_Options* options) {
 	}
 	client->send_packet(packet);
 
-	{
-		std::lock_guard lock(platform_state_mutex);
-		has_platform_state = true;
-		last_platform_packet = *packet;
-	}
+	platform_state.remember(*packet);
 	return PLATFORM_HANDLE;
 }
 

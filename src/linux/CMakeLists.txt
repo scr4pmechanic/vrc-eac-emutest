@@ -2,6 +2,7 @@ add_library(version SHARED
     dllmain.cpp
     bootstrapper.cpp
     bootstrapper.h
+    dispatch_table.h
     version.rc
     exports.def
 
@@ -13,6 +14,7 @@ add_library(version SHARED
     servers/websocket_server.h
     servers/http_server.cpp
     servers/http_server.h
+    servers/bind_retry.h
 
     eos/eos_logger.h
     eos/eos_platform.h
@@ -73,6 +75,7 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "Source Files" FILES
     dllmain.cpp
     bootstrapper.cpp
     bootstrapper.h
+    dispatch_table.h
     version.rc
     exports.def
     forwarding/exports.cpp
@@ -82,6 +85,7 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "Source Files" FILES
     servers/websocket_server.h
     servers/http_server.cpp
     servers/http_server.h
+    servers/bind_retry.h
     eos/eos_logger.h
     eos/eos_platform.h
     eos/eos_platform.cpp

@@ -18,4 +18,12 @@ public:
 	static EOS_EResult remove_notify_message_to_server(EOS_HAntiCheatClient handle, EOS_NotificationId id);
 
 	static void receive_message_from_server(EOS_HAntiCheatClient handle, EOS_AntiCheatClient_ReceiveMessageFromServerOptions const& options);
+
+	// EndSession takes no per-call data today -- every call site built this same
+	// zero-initialized-plus-ApiVersion struct by hand.
+	static EOS_AntiCheatClient_EndSessionOptions make_end_session_options() {
+		EOS_AntiCheatClient_EndSessionOptions options{};
+		options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
+		return options;
+	}
 };

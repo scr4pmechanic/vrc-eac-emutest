@@ -2,6 +2,8 @@
 
 #include <plog/Log.h>
 
+#include "common/sys/paths.h"
+
 namespace config {
 	int read_port(const nlohmann::json& config, const char* key, const int fallback) {
 		// The flat key wins; a nested ports object is only an older layout.
@@ -72,5 +74,51 @@ namespace config {
 		// A typo used to return none and silently stop every record.
 		PLOGW.printf("Unknown log level '%s', using info", level.c_str());
 		return plog::info;
+	}
+
+	std::optional<nlohmann::json> migrate_legacy(const std::string& old_path,
+		const std::vector<const char*>& keys, const int config_version) {
+		const auto legacy = paths::read_file(old_path);
+		if (!legacy.has_value()) {
+			return std::nullopt;
+		}
+
+		nlohmann::json parsed;
+		try {
+			parsed = nlohmann::json::parse(legacy.value());
+		} catch (const std::exception& error) {
+			PLOGE.printf("%s is not valid JSON, not migrating: %s", old_path.c_str(), error.what());
+			return std::nullopt;
+		}
+		if (!parsed.is_object()) {
+			return std::nullopt;
+		}
+
+		nlohmann::json migrated;
+		for (const char* key : keys) {
+			if (parsed.contains(key)) {
+				migrated[key] = parsed[key];
+			}
+		}
+
+		// TLS is the default; an old require_tls forces it on. Stamped, so the migration is
+		// not repeated and a later explicit false sticks.
+		migrated["tls"] = read_bool(parsed, "require_tls", true) || read_bool(parsed, "tls", true);
+		migrated["config_version"] = config_version;
+
+		return migrated;
+	}
+
+	bool upgrade_tls_default(nlohmann::json& config, const int target_version, const char* file_label) {
+		if (config.value("config_version", 1) >= target_version) {
+			return false;
+		}
+
+		if (config.contains("tls") && config["tls"].is_boolean() && !config["tls"].get<bool>()) {
+			PLOGI.printf("Upgrading %s to config version %d, turning tls on", file_label, target_version);
+			config["tls"] = true;
+		}
+		config["config_version"] = target_version;
+		return true;
 	}
 }

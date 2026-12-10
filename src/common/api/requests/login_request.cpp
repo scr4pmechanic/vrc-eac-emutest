@@ -3,6 +3,19 @@
 #include <common/api/json_helper.h>
 #include <common/api/session_id.h>
 
+namespace {
+	// A presence flag (has_credentials/has_login_info) can claim a nested object the body
+	// does not actually carry, so the key is checked and type-guarded rather than assumed;
+	// at()/operator[] would throw or insert null on a miss. Returns an empty object when
+	// `key` is absent or not itself an object.
+	nlohmann::json extract_object(nlohmann::json const& json, const char* key) {
+		if (json.contains(key) && json[key].is_object()) {
+			return json[key];
+		}
+		return nlohmann::json::object();
+	}
+}
+
 void login_request::serialize(nlohmann::json& json) {
 	request::serialize(json);
 	json["api_version"] = api_version;
@@ -22,17 +35,12 @@ void login_request::serialize(nlohmann::json& json) {
 	}
 }
 
-void login_request::deserialize(nlohmann::json json) {
+void login_request::deserialize(nlohmann::json const& json) {
 	api_version = json.value("api_version", 0);
 
 	has_credentials = json.value("has_credentials", false);
 	if (has_credentials) {
-		// The flag can claim credentials the body does not carry, so the nested object is
-		// checked rather than assumed; at() threw when it was absent.
-		nlohmann::json credentials_json;
-		if (json.contains("credentials") && json["credentials"].is_object()) {
-			credentials_json = json["credentials"];
-		}
+		const auto credentials_json = extract_object(json, "credentials");
 
 		credentials.ApiVersion = credentials_json.value("ApiVersion", 0);
 		nullable_string token;
@@ -43,10 +51,7 @@ void login_request::deserialize(nlohmann::json json) {
 
 	has_login_info = json.value("has_login_info", false);
 	if (has_login_info) {
-		nlohmann::json login_info_json;
-		if (json.contains("user_login_info") && json["user_login_info"].is_object()) {
-			login_info_json = json["user_login_info"];
-		}
+		const auto login_info_json = extract_object(json, "user_login_info");
 
 		user_login_info.ApiVersion = login_info_json.value("ApiVersion", 0);
 		nullable_string display_name;

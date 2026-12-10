@@ -12,7 +12,7 @@ void begin_session_packet::decode(read_stream& stream) {
 	mode = stream.read_as<EOS_EAntiCheatClientMode>();
 }
 
-std::string begin_session_packet::get_name() {
+const char* begin_session_packet::get_name() {
 	return "begin_session";
 }
 

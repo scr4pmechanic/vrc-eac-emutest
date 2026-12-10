@@ -18,12 +18,6 @@ namespace {
 	// session down if the begin never lands, so this is bounded rather than fatal.
 	constexpr auto PLATFORM_WAIT = std::chrono::seconds(10);
 
-	EOS_AntiCheatClient_EndSessionOptions make_end_options() {
-		EOS_AntiCheatClient_EndSessionOptions options{};
-		options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-		return options;
-	}
-
 	// Connection generation of the last BeginSession we handled. A begin that arrives on a
 	// new generation is either the client replaying after a transport drop or the game
 	// asking again while the previous session is still live on this side.
@@ -34,18 +28,9 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	auto begin_session = std::static_pointer_cast<begin_session_packet>(packet);
 
 	// EOS_HAntiCheatClient is an integer handle; 0 is "no interface".
-	EOS_HAntiCheatClient anticheat_interface = eos_platform::get_anticheat_client_interface();
-	if (anticheat_interface == 0) {
-		PLOGW.printf("Anticheat client interface unavailable during BeginSession, waiting up to %llds for platform creation",
-			static_cast<long long>(PLATFORM_WAIT.count()));
-
-		if (!eos_platform::wait_for_platform_created(PLATFORM_WAIT)) {
-			PLOGE.printf("Platform was still not created after waiting, BeginSession dropped");
-			return;
-		}
-
-		anticheat_interface = eos_platform::get_anticheat_client_interface();
-	}
+	const EOS_HAntiCheatClient anticheat_interface = eos_platform::wait_for_interface(
+		eos_platform::get_anticheat_client_interface, PLATFORM_WAIT,
+		"Anticheat client interface", "BeginSession");
 
 	if (anticheat_interface == 0) {
 		PLOGE.printf("Anticheat client interface is still unavailable after waiting");
@@ -80,7 +65,7 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	// state and the chain dies after a single message.
 	if (eos_anticheat::is_session_active()) {
 		PLOGI.printf("BeginSession after a reconnect, replacing the stale session");
-		const auto end_result = eos_anticheat::end_session(anticheat_interface, make_end_options());
+		const auto end_result = eos_anticheat::end_session(anticheat_interface, eos_anticheat::make_end_session_options());
 		if (end_result != EOS_Success) {
 			PLOGD.printf("Pre-begin EndSession returned %d", end_result);
 		}
@@ -96,7 +81,7 @@ void begin_session_handler::handle(std::shared_ptr<packet> packet) {
 	}
 
 	PLOGW.printf("BeginSession failed (%d). Trying EndSession -> BeginSession recovery", begin_result);
-	const auto end_result = eos_anticheat::end_session(anticheat_interface, make_end_options());
+	const auto end_result = eos_anticheat::end_session(anticheat_interface, eos_anticheat::make_end_session_options());
 	if (end_result != EOS_Success) {
 		PLOGW.printf("Recovery EndSession returned %d", end_result);
 	}

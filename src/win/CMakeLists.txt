@@ -13,6 +13,8 @@ add_library(EOSSDK-Win64-Shipping SHARED
     eos_impl/eos_platform_impl.cpp
     eos_impl/eos_session_impl.cpp
     eos_impl/eos_anticheat_impl.cpp
+    eos_impl/replayable_state.h
+    eos_impl/registration_list.h
 
     handler/handlers/client_packet_handler.cpp
     handler/handlers/client_packet_handler.h
@@ -46,6 +48,8 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "Source Files" FILES
     eos_impl/eos_platform_impl.cpp
     eos_impl/eos_session_impl.cpp
     eos_impl/eos_anticheat_impl.cpp
+    eos_impl/replayable_state.h
+    eos_impl/registration_list.h
     handler/handlers/client_packet_handler.cpp
     handler/handlers/client_packet_handler.h
     handler/packet_handler.h

@@ -27,6 +27,7 @@
 #include "../bootstrapper.h"
 #include "../eos/eos_anticheat.h"
 #include "../handlers/handler_registry.h"
+#include "bind_retry.h"
 #include "hv/WebSocketChannel.h"
 
 namespace {
@@ -338,13 +339,10 @@ void websocket_server::run_server(int port) {
 		server->setThreadNum(LISTENER_THREADS);
 
 		// A fresh context per attempt: the listener owns and frees it.
-		hssl_ctx_t context = nullptr;
-		if (tls) {
-			context = static_cast<hssl_ctx_t>(tls::server_context(bootstrapper::material));
-			if (context == nullptr) {
-				PLOGF.printf("TLS context failed, listening in plaintext");
-				tls = false;
-			}
+		hssl_ctx_t context = tls ? servers::try_build_server_context("") : nullptr;
+		if (tls && context == nullptr) {
+			// Context build already failed and logged; don't retry it next attempt.
+			tls = false;
 		}
 
 		if (context != nullptr) {

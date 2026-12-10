@@ -12,7 +12,7 @@ public:
 		json["id"] = get_id();
 	}
 
-	virtual void deserialize(nlohmann::json json) = 0;
+	virtual void deserialize(nlohmann::json const& json) = 0;
 
 	virtual unsigned char get_id() = 0;
 };

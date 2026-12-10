@@ -10,7 +10,7 @@ void id2string_response::serialize(nlohmann::json& json) {
 	json["buffer_size"] = buffer_size;
 }
 
-void id2string_response::deserialize(nlohmann::json json) {
+void id2string_response::deserialize(nlohmann::json const& json) {
 	result = static_cast<EOS_EResult>(json.value("result", 0));
 	json_helper::deserialize(json, "buffer", buffer);
 	buffer_size = json.value("buffer_size", 0);

@@ -14,6 +14,7 @@
 
 #include "../api/api_handler_registry.h"
 #include "../bootstrapper.h"
+#include "bind_retry.h"
 
 namespace {
 	// One client, and every request is a short POST.
@@ -90,13 +91,7 @@ void http_server::init() {
 		server.setHost(host.c_str());
 		server.setThreadNum(LISTENER_THREADS);
 
-		hssl_ctx_t context = nullptr;
-		if (tls) {
-			context = static_cast<hssl_ctx_t>(tls::server_context(bootstrapper::material));
-			if (context == nullptr) {
-				PLOGF.printf("TLS context failed for HTTP, listening in plaintext");
-			}
-		}
+		const hssl_ctx_t context = tls ? servers::try_build_server_context(" for HTTP") : nullptr;
 
 		if (context != nullptr) {
 			server.setSslCtx(context);

@@ -44,4 +44,9 @@ private:
 	void handle_handshake(std::shared_ptr<packet> packet);
 	void handle_notify_msg_to_server(std::shared_ptr<packet> packet);
 	void send_packet(std::shared_ptr<packet> packet);
+
+	// Copies `callbacks` under `callbacks_mutex` and releases it before the caller invokes
+	// anything from the snapshot -- a registered callback can itself re-enter and register
+	// or remove a binding, and holding the lock across that would self-deadlock.
+	static std::vector<notify_message_to_server_callback> snapshot_callbacks();
 };

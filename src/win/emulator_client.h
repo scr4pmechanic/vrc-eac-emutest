@@ -27,11 +27,9 @@ class emulator_client {
 	mutable std::mutex fingerprint_mutex;
 	std::string server_fingerprint;
 
-	std::string ca_file;
 	hssl_ctx_opt_t ssl_options{};
 
 	bool tls_enabled = false;
-	bool verify_peer = false;
 	bool plaintext_allowed = false;
 
 	websocket_client client;
@@ -39,9 +37,11 @@ class emulator_client {
 
 public:
 	// plaintext_allowed only matters when use_tls is set: it is the probe's verdict, not a
-	// user preference.
-	emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
-		bool use_tls, bool verify, bool allow_plaintext);
+	// user preference. The chain itself is never verified -- the secret and certificate
+	// fingerprint both arrive in the handshake reply and the fingerprint is pinned on first
+	// use instead (see connect()), so there is no ca_file/verify_peer to take here.
+	emulator_client(std::string address, int http_port, std::string secret,
+		bool use_tls, bool allow_plaintext);
 
 	void connect(int tcp_port);
 

@@ -198,12 +198,7 @@ void bootstrapper::prepare_identity(const std::string& dir) {
 	// cleartext on the wire. A file written before that carries no version and may hold
 	// "tls": false purely because that was the default then, so it is turned on once and
 	// the version is stamped; after that an explicit false sticks.
-	if (config.value("config_version", 1) < CONFIG_VERSION) {
-		if (config.contains("tls") && config["tls"].is_boolean() && !config["tls"].get<bool>()) {
-			PLOGI.printf("Upgrading server.json to config version %d, turning tls on", CONFIG_VERSION);
-			config["tls"] = true;
-		}
-		config["config_version"] = CONFIG_VERSION;
+	if (config::upgrade_tls_default(config, CONFIG_VERSION, "server.json")) {
 		dirty = true;
 	}
 
@@ -315,9 +310,7 @@ void bootstrapper::teardown_eos() {
 	} else {
 		PLOGD.printf("Ending the AntiCheat session before teardown");
 
-		EOS_AntiCheatClient_EndSessionOptions options{};
-		options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
-		const auto result = eos_anticheat::end_session(handle, options);
+		const auto result = eos_anticheat::end_session(handle, eos_anticheat::make_end_session_options());
 		if (result != EOS_Success) {
 			PLOGD.printf("Teardown EndSession returned %d", result);
 		}

@@ -296,11 +296,10 @@ add_library(eosemulator_common OBJECT
     src/common/protocol/packets/receive_message_packet.cpp
     src/common/protocol/packets/receive_message_packet.h
 
-    src/common/api/requests/id2string_request.cpp
+    src/common/api/requests/user_id_request.h
     src/common/api/requests/id2string_request.h
     src/common/api/requests/login_request.cpp
     src/common/api/requests/login_request.h
-    src/common/api/requests/login_status_request.cpp
     src/common/api/requests/login_status_request.h
     src/common/api/response/id2string_response.cpp
     src/common/api/response/id2string_response.h

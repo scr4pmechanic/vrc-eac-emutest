@@ -28,41 +28,22 @@ namespace {
 			return;
 		}
 
-		const auto legacy = utils::read_file(directory + "\\config.json");
-		if (!legacy.has_value()) {
+		auto migrated = config::migrate_legacy(directory + "\\config.json",
+			{ "ip", "tcp", "http", "logger", "logging", "ports" }, CONFIG_VERSION);
+		if (!migrated.has_value()) {
 			return;
 		}
 
-		nlohmann::json parsed;
-		try {
-			parsed = nlohmann::json::parse(legacy.value());
-		} catch (const std::exception& error) {
-			PLOGE.printf("config.json is not valid JSON, not migrating: %s", error.what());
-			return;
-		}
-		if (!parsed.is_object()) {
-			return;
-		}
-
-		nlohmann::json client;
-		for (const char* key : { "ip", "tcp", "http", "logger", "logging", "ports" }) {
-			if (parsed.contains(key)) {
-				client[key] = parsed[key];
-			}
-		}
-
-		// TLS is the default; an old require_tls forces it on. Stamped, so the migration is
-		// not repeated and a later explicit false sticks.
-		client["tls"] = utils::read_bool(parsed, "require_tls", true)
-			|| utils::read_bool(parsed, "tls", true);
-		client["config_version"] = CONFIG_VERSION;
-
-		if (utils::write_file(config_path(), client.dump(4))) {
+		if (utils::write_file(config_path(), migrated->dump(4))) {
 			PLOGI.printf("Migrated config.json to client.json");
 		}
 	}
 }
 
+// Intentionally never freed: this mirrors emulator_client's own process-lifetime instance
+// pointer, and the DLL is unloaded (or the process exits) before this would matter. Not a
+// leak to "fix" with a smart pointer -- that would just move the never-destructed pointer
+// into a never-destructed unique_ptr.
 emulator_client* client;
 
 EmulatorStauts emulator_initializer::init() {
@@ -115,12 +96,7 @@ EmulatorStauts emulator_initializer::init() {
 
 	// A file written before TLS was the default carries no version and may hold
 	// "tls": false purely because that was the default then. Turned on once, then stamped.
-	if (json.value("config_version", 1) < CONFIG_VERSION) {
-		if (json.contains("tls") && json["tls"].is_boolean() && !json["tls"].get<bool>()) {
-			PLOGI.printf("Upgrading client.json to config version %d, turning tls on", CONFIG_VERSION);
-			json["tls"] = true;
-		}
-		json["config_version"] = CONFIG_VERSION;
+	if (config::upgrade_tls_default(json, CONFIG_VERSION, "client.json")) {
 		utils::write_file(path, json.dump(4));
 	}
 
@@ -162,11 +138,9 @@ EmulatorStauts emulator_initializer::init() {
 	}
 
 	// The secret and the certificate fingerprint both arrive in the handshake reply, and
-	// the fingerprint is pinned on first use, so the chain itself is not verified.
-	std::string ca_file;
-	const bool verify = false;
-
-	client = new emulator_client(address, http_port, std::string(), ca_file, use_tls, verify, plaintext_allowed);
+	// the fingerprint is pinned on first use, so the chain itself is not verified
+	// (see emulator_client.h/.cpp).
+	client = new emulator_client(address, http_port, std::string(), use_tls, plaintext_allowed);
 	client->connect(tcp_port);
 	return EmulatorStauts::OK;
 }

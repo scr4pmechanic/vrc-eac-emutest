@@ -12,7 +12,7 @@ void receive_message_packet::decode(read_stream& stream) {
 	data_length_bytes = stream.read_as<uint32_t>();
 }
 
-std::string receive_message_packet::get_name() {
+const char* receive_message_packet::get_name() {
 	return "receive_message";
 }
 

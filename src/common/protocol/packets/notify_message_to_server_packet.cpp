@@ -20,7 +20,7 @@ void notify_message_to_server_packet::decode(read_stream& stream) {
 	}
 }
 
-std::string notify_message_to_server_packet::get_name() {
+const char* notify_message_to_server_packet::get_name() {
 	return "notify_message_to_server";
 }
 

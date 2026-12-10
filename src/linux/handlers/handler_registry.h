@@ -1,10 +1,10 @@
 #pragma once
 
-#include <cstdint>
-#include <unordered_map>
+#include <memory>
 
 #include <plog/Log.h>
 
+#include "../dispatch_table.h"
 #include "anticheat/begin_session_handler.h"
 #include "anticheat/end_session_handler.h"
 #include "anticheat/receive_message_handler.h"
@@ -14,12 +14,8 @@
 #include "notification/notify_message_to_server_handler.h"
 #include "platform/create_platform_handler.h"
 
-class handler_registry {
+class handler_registry : public id_dispatch_table<void (*)(std::shared_ptr<packet>)> {
 public:
-	using HandlerFuncPtr = void (*)(std::shared_ptr<packet>);
-
-	static inline std::unordered_map<uint8_t, HandlerFuncPtr> handlers;
-
 	static void init() {
 		handlers.reserve(8);
 
@@ -32,16 +28,5 @@ public:
 		handlers[END_SESSION_PACKET_ID] = end_session_handler::handle;
 
 		PLOGD.printf("Collected %zu handlers", handlers.size());
-	}
-
-	// Verbose: an unknown id is normal while the protocol is ahead of the emulator.
-	static HandlerFuncPtr get_handler_by_id(const uint8_t packet_id) {
-		const auto found = handlers.find(packet_id);
-		if (found == handlers.end()) {
-			PLOGV.printf("No handler for packet id %d", static_cast<int>(packet_id));
-			return nullptr;
-		}
-
-		return found->second;
 	}
 };

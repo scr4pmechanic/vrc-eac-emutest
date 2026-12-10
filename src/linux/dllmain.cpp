@@ -43,41 +43,20 @@ namespace {
 			return;
 		}
 
-		const auto legacy = utils::read_file(directory + "\\config.json");
-		if (!legacy.has_value()) {
+		auto migrated = config::migrate_legacy(directory + "\\config.json",
+			{ "ip", "tcp", "http", "logger", "logging", "ports" }, CONFIG_VERSION);
+		if (!migrated.has_value()) {
 			return;
 		}
-
-		nlohmann::json parsed;
-		try {
-			parsed = nlohmann::json::parse(legacy.value());
-		} catch (const std::exception& error) {
-			PLOGE.printf("config.json is not valid JSON, not migrating: %s", error.what());
-			return;
-		}
-		if (!parsed.is_object()) {
-			return;
-		}
-
-		nlohmann::json server;
-		for (const char* key : { "tcp", "http", "logger", "logging", "ports" }) {
-			if (parsed.contains(key)) {
-				server[key] = parsed[key];
-			}
-		}
+		auto& server = migrated.value();
 
 		// A legacy `ip` was the dial address, so it becomes the bind and the first SAN name.
-		if (parsed.contains("ip") && parsed["ip"].is_string()) {
-			const auto ip = parsed["ip"].get<std::string>();
+		if (server.contains("ip") && server["ip"].is_string()) {
+			const auto ip = server["ip"].get<std::string>();
+			server.erase("ip");
 			server["bind"] = ip;
 			server["names"] = nlohmann::json::array({ ip });
 		}
-
-		// TLS is the default; an old require_tls forces it on. Stamped, so the migration is
-		// not repeated and a later explicit false sticks.
-		server["tls"] = utils::read_bool(parsed, "require_tls", true)
-			|| utils::read_bool(parsed, "tls", true);
-		server["config_version"] = CONFIG_VERSION;
 
 		if (utils::write_file(config_path(), server.dump(4))) {
 			PLOGI.printf("Migrated config.json to server.json");

@@ -5,8 +5,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
-#include <vector>
 
 #include <plog/Log.h>
 
@@ -22,32 +20,20 @@
 
 #include "../emulator_client.h"
 #include "../handler/handlers/client_packet_handler.h"
+#include "registration_list.h"
+#include "replayable_state.h"
 
 namespace {
-	constexpr EOS_EResult RESULT_NOT_FOUND = 12;
-	constexpr EOS_EResult RESULT_LIMIT_EXCEEDED = static_cast<EOS_EResult>(22);
-
-	std::mutex session_state_mutex;
-	bool has_active_session = false;
-	int32_t last_begin_api_version = 0;
-	EOS_ProductUserId last_begin_user_id = 0;
-	EOS_EAntiCheatClientMode last_begin_mode = 0;
-
-	// Separate from has_active_session: a relaunch starts with that false while the Linux
-	// side still holds the previous process's session. Survives EndSession.
+	// Stores the fields of the last BeginSession so a reconnect can recreate the session;
+	// has_ever_begun (not the presence of a stored packet) is the gate for that, since it
+	// must survive an EndSession -- a relaunch starts fresh while the Linux side still holds
+	// the previous process's session.
+	replayable_state<begin_session_packet> begin_session_state;
 	std::atomic<bool> has_ever_begun = false;
 
 	std::atomic<EOS_NotificationId> next_message_to_server_id = 1;
 
-	struct integrity_violation_registration {
-		EOS_NotificationId id;
-		void* client_data;
-		EOS_AntiCheatClient_OnClientIntegrityViolatedCallback notification_fn;
-	};
-
-	std::mutex integrity_mutex;
-	std::vector<integrity_violation_registration> integrity_registrations;
-	std::atomic<EOS_NotificationId> next_integrity_id = 1;
+	registration_list<EOS_AntiCheatClient_OnClientIntegrityViolatedCallback> integrity_violated;
 
 	// The SDK types are not mirrored, so options are read as raw words: a differing member
 	// order leaves a length where the pointer belongs. memcpy so nothing has to be aligned.
@@ -158,7 +144,7 @@ namespace {
 		// size GetProtectMessageOutputLength reported.
 		if (view.data_length > view.out_buffer_size) {
 			PLOGW.printf("%s buffer too small: %u > %u", label, view.data_length, view.out_buffer_size);
-			return RESULT_LIMIT_EXCEEDED;
+			return eos_result::LimitExceeded;
 		}
 
 		if (view.data_length > 0) {
@@ -204,27 +190,12 @@ DummyEOS_AntiCheatClient_AddNotifyMessageToServer(EOS_HAntiCheatClient, const EO
 
 EOS_DECLARE_FUNC(EOS_NotificationId)
 DummyEOS_AntiCheatClient_AddNotifyClientIntegrityViolated(EOS_HAntiCheatClient, const EOS_AntiCheatClient_AddNotifyClientIntegrityViolatedOptions*, void* client_data, const EOS_AntiCheatClient_OnClientIntegrityViolatedCallback notification_fn) {
-	if (notification_fn == nullptr) {
-		PLOGE.printf("AddNotifyClientIntegrityViolated called without a callback");
-		return 0;
-	}
-
-	const auto id = next_integrity_id.fetch_add(1);
-	{
-		std::lock_guard lock(integrity_mutex);
-		integrity_registrations.push_back({ id, client_data, notification_fn });
-	}
-
-	PLOGD.printf("AddNotifyClientIntegrityViolated registered: id=%llu", static_cast<unsigned long long>(id));
-	return id;
+	return integrity_violated.add("AddNotifyClientIntegrityViolated", client_data, notification_fn);
 }
 
 EOS_DECLARE_FUNC(void)
 DummyEOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated(EOS_HAntiCheatClient, const EOS_NotificationId id) {
-	std::lock_guard lock(integrity_mutex);
-	std::erase_if(integrity_registrations, [id](const integrity_violation_registration& current) {
-		return current.id == id;
-	});
+	integrity_violated.remove("RemoveNotifyClientIntegrityViolated", id);
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
@@ -241,13 +212,7 @@ DummyEOS_AntiCheatClient_BeginSession(EOS_HAntiCheatClient, const EOS_AntiCheatC
 	packet->mode = options->Mode;
 	send(packet);
 
-	{
-		std::lock_guard lock(session_state_mutex);
-		has_active_session = true;
-		last_begin_api_version = options->ApiVersion;
-		last_begin_user_id = options->LocalUserId;
-		last_begin_mode = options->Mode;
-	}
+	begin_session_state.remember(*packet);
 	has_ever_begun.store(true);
 
 	return EOS_Success;
@@ -259,11 +224,6 @@ DummyEOS_AntiCheatClient_EndSession(EOS_HAntiCheatClient, const EOS_AntiCheatCli
 	auto packet = std::make_shared<end_session_packet>();
 	packet->options.ApiVersion = EOS_ANTICHEATCLIENT_ENDSESSION_API_LATEST;
 	send(packet);
-
-	{
-		std::lock_guard lock(session_state_mutex);
-		has_active_session = false;
-	}
 
 	return EOS_Success;
 }
@@ -297,7 +257,7 @@ DummyEOS_AntiCheatClient_PollStatus(EOS_HAntiCheatClient, const void*, int* out_
 	if (out_message != nullptr) {
 		out_message[0] = '\0';
 	}
-	return RESULT_NOT_FOUND;
+	return eos_result::NotFound;
 }
 
 // Status 1 is EOS_ACSR_Required, the answer VRChat needs.
@@ -359,17 +319,15 @@ bool anticheat_session_ever_begun() {
 }
 
 void recreate_anticheat_session() {
-	int32_t api_version;
-	EOS_ProductUserId user_id;
-	EOS_EAntiCheatClientMode mode;
-	{
-		std::lock_guard lock(session_state_mutex);
-		if (!has_ever_begun.load()) {
-			return;
-		}
-		api_version = last_begin_api_version;
-		user_id = last_begin_user_id;
-		mode = last_begin_mode;
+	// has_ever_begun, not the presence of a stored packet, is the gate: it survives
+	// EndSession on purpose (see the field comment), and BeginSession always stores a
+	// packet in the same call that sets it, so if it's true a stored packet exists.
+	if (!has_ever_begun.load()) {
+		return;
+	}
+	auto stored = begin_session_state.snapshot();
+	if (!stored.has_value()) {
+		return;
 	}
 
 	if (emulator_client::get_instance() == nullptr) {
@@ -386,9 +344,5 @@ void recreate_anticheat_session() {
 
 	client_packet_handler::replay_notify_message_to_server_bindings();
 
-	auto begin_packet = std::make_shared<begin_session_packet>();
-	begin_packet->api_version = api_version;
-	begin_packet->user_id = user_id;
-	begin_packet->mode = mode;
-	send(begin_packet);
+	send(std::make_shared<begin_session_packet>(*stored));
 }

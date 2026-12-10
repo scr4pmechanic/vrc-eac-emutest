@@ -10,6 +10,10 @@
 // redefinition.
 namespace eos_result {
 	inline constexpr EOS_EResult InvalidParameters = static_cast<EOS_EResult>(2);
+	inline constexpr EOS_EResult NotFound = static_cast<EOS_EResult>(12);
+	inline constexpr EOS_EResult AlreadyPending = static_cast<EOS_EResult>(16);
+	inline constexpr EOS_EResult LimitExceeded = static_cast<EOS_EResult>(22);
+	inline constexpr EOS_EResult OperationPending = static_cast<EOS_EResult>(100);
 	inline constexpr EOS_EResult UnexpectedError = static_cast<EOS_EResult>(0x7FFFFFFF);
 }
 

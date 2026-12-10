@@ -54,7 +54,7 @@ void create_platform_packet::decode(read_stream& stream) {
 	}
 }
 
-std::string create_platform_packet::get_name() {
+const char* create_platform_packet::get_name() {
 	return "create_platform";
 }
 

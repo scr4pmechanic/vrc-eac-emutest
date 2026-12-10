@@ -177,19 +177,12 @@ namespace anticheat_notification {
 	}
 
 	void rebind(int api_version) {
-		// The drop clears current_handle and the replay packets carry nothing to identify
-		// the interface, so resolve it here instead of dropping on a zero handle.
-		auto handle = eos_platform::get_anticheat_client_interface();
-		if (handle == 0) {
-			handle = current_handle.load();
-		}
-
-		if (handle == 0) {
-			PLOGV.printf("Rebind requested with no interface available yet");
-			return;
-		}
-
-		ensure_message_to_server_bound(handle, api_version);
+		// ensure_message_to_server_bound() already falls back to current_handle and logs
+		// its own "no interface yet" when passed 0, which is exactly the fallback this
+		// function used to duplicate by hand before calling it. A replay can land before
+		// begin_session supplies an interface, and it always does on reconnect, so that
+		// fallback is not optional here.
+		ensure_message_to_server_bound(eos_platform::get_anticheat_client_interface(), api_version);
 		flush_held();
 	}
 

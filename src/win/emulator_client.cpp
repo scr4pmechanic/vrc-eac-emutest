@@ -12,13 +12,13 @@
 #include "hv/requests.h"
 #include "sock/packet_sender.h"
 
-// Declaration order: instance, address, http_port, mutexes, shared_secret, ca_file,
-// ssl_options, the three flags, then client and sender.
-emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
-	bool use_tls, bool verify, bool allow_plaintext)
+// Declaration order: instance, address, http_port, mutexes, shared_secret, ssl_options, the
+// two flags, then client and sender.
+emulator_client::emulator_client(std::string address, int http_port, std::string secret,
+	bool use_tls, bool allow_plaintext)
 	: address(std::move(address)), http_port(http_port),
-	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)),
-	  tls_enabled(use_tls), verify_peer(verify), plaintext_allowed(allow_plaintext) {
+	  shared_secret(std::move(secret)),
+	  tls_enabled(use_tls), plaintext_allowed(allow_plaintext) {
 	instance = this;
 }
 
@@ -29,11 +29,11 @@ void emulator_client::connect(const int tcp_port) {
 	client.set_packet_handler(handler);
 
 	if (tls_available()) {
-		// withTLS() copies the options and forces the client endpoint. verify_peer stays 0
-		// because the certificate is pinned by fingerprint instead.
+		// withTLS() copies the options and forces the client endpoint. The chain is never
+		// verified -- the certificate is pinned by fingerprint instead (see emulator_client.h).
 		ssl_options.endpoint = HSSL_CLIENT;
-		ssl_options.ca_file = verify_peer ? ca_file.c_str() : nullptr;
-		ssl_options.verify_peer = verify_peer ? 1 : 0;
+		ssl_options.ca_file = nullptr;
+		ssl_options.verify_peer = 0;
 		client.getWebsocketClient().withTLS(&ssl_options);
 	}
 
@@ -48,7 +48,7 @@ void emulator_client::send_packet(std::shared_ptr<packet> packet) {
 
 	// An EOS call before EOS_Initialize has no transport yet.
 	if (sender == nullptr) {
-		PLOGW.printf("Packet dropped, transport not started: name=%s", packet->get_name().c_str());
+		PLOGW.printf("Packet dropped, transport not started: name=%s", packet->get_name());
 		return;
 	}
 	sender->send_packet(std::move(packet));

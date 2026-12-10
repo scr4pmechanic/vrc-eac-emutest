@@ -267,18 +267,11 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	}
 
 	vlock<std::shared_ptr<login_response>> lock;
-	EOS_HConnect connect_interface = eos_platform::get_connect_interface();
-	if (connect_interface == 0) {
-		// Login arrives over HTTP, but the platform is created over the websocket, so
-		// this can genuinely race the create_platform packet.
-		PLOGW.printf("Connect interface unavailable during login, waiting up to %llds for platform creation",
-			static_cast<long long>(PLATFORM_WAIT.count()));
-		if (!eos_platform::wait_for_platform_created(PLATFORM_WAIT)) {
-			PLOGE.printf("Platform was still not created after waiting, failing the login");
-			return make_failure(-1);
-		}
-		connect_interface = eos_platform::get_connect_interface();
-	}
+
+	// Login arrives over HTTP, but the platform is created over the websocket, so this can
+	// genuinely race the create_platform packet.
+	const EOS_HConnect connect_interface = eos_platform::wait_for_interface(
+		eos_platform::get_connect_interface, PLATFORM_WAIT, "Connect interface", "login");
 
 	if (connect_interface == 0) {
 		PLOGE.printf("Connect interface is still unavailable after waiting");
