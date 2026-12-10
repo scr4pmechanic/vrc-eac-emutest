@@ -90,20 +90,41 @@ transport::kind transport::probe(const std::string& host, const int port, const 
 		return kind::unknown;
 	}
 
+	// Plaintext HTTP is sent at a TLS listener on purpose: the handshake then fails and the
+	// alert identifies the service. A partial send still carries enough of the request, so
+	// the loop only fails when nothing went out.
 	const std::string request = "GET / HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
-	if (send(socket, request.data(), static_cast<int>(request.size()), 0) <= 0) {
+	size_t sent = 0;
+	while (sent < request.size()) {
+		const int result = send(socket, request.data() + sent,
+			static_cast<int>(request.size() - sent), 0);
+		if (result <= 0) {
+			break;
+		}
+		sent += static_cast<size_t>(result);
+	}
+
+	if (sent == 0) {
 		closesocket(socket);
 		return kind::unknown;
 	}
 
 	// Default to TLS; treat TLS alerts or EOF closes as TLS and only "HTTP/" as plaintext.
+	// An alert can arrive split, so the prefix is accumulated rather than read once.
 	kind result = kind::tls;
-	if (ready(socket, true, timeout_ms)) {
-		unsigned char first[5] = {};
-		const int received = recv(socket, reinterpret_cast<char*>(first), sizeof(first), 0);
-		if (received >= 5 && std::memcmp(first, "HTTP/", 5) == 0) {
-			result = kind::plaintext;
+	unsigned char first[5] = {};
+	size_t received = 0;
+	while (received < sizeof(first) && ready(socket, true, timeout_ms)) {
+		const int chunk = recv(socket, reinterpret_cast<char*>(first) + received,
+			static_cast<int>(sizeof(first) - received), 0);
+		if (chunk <= 0) {
+			break;
 		}
+		received += static_cast<size_t>(chunk);
+	}
+
+	if (received >= sizeof(first) && std::memcmp(first, "HTTP/", sizeof(first)) == 0) {
+		result = kind::plaintext;
 	}
 
 	closesocket(socket);

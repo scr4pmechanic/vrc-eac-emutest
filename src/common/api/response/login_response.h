@@ -5,11 +5,11 @@
 
 class login_response : public response {
 public:
-	EOS_EResult result_code;
-	EOS_ProductUserId local_user_id;
-	EOS_ContinuanceToken continuance_token;
+	EOS_EResult result_code = static_cast<EOS_EResult>(0);
+	EOS_ProductUserId local_user_id = 0;
+	EOS_ContinuanceToken continuance_token = 0;
 
-	nlohmann::json serialize(nlohmann::json& json) override;
+	void serialize(nlohmann::json& json) override;
 
 	void deserialize(nlohmann::json json) override;
 

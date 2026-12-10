@@ -1,25 +1,20 @@
 #pragma once
 
-#include <nullable_string.h>
 #include <common/api/request.h>
+#include <common/eos/eos_login_types.h>
+#include <nullable_string.h>
 
 class login_request : public request {
 public:
 	int32_t api_version = 0;
-	bool has_credentials = false;
-	struct {
-		int32_t ApiVersion = 0;
-		nullable_string Token;
-		int Type = 0;
-	} credentials;
-	bool has_login_info = false;
-	struct {
-		int32_t ApiVersion = 0;
-		nullable_string DisplayName;
-		nullable_string NsaIdToken;
-	} user_login_info;
 
-	nlohmann::json serialize(nlohmann::json& json) override;
+	bool has_credentials = false;
+	EOS_Connect_Credentials credentials{};
+
+	bool has_login_info = false;
+	EOS_Connect_UserLoginInfo user_login_info{};
+
+	void serialize(nlohmann::json& json) override;
 
 	void deserialize(nlohmann::json json) override;
 

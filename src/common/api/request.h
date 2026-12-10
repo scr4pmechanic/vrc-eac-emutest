@@ -1,16 +1,16 @@
 #pragma once
 
-#include <common/api/session_id.h>
-#include <json.hpp>
+#include <cstdint>
+
+#include "json.hpp"
 
 class request {
 public:
-	virtual ~request() = default;
-
-	virtual nlohmann::json serialize(nlohmann::json& json) {
+	// Fills the shared envelope. Void: every caller used to assign the returned copy back
+	// over the same object, paying a deep copy per request.
+	virtual void serialize(nlohmann::json& json) {
 		json["id"] = get_id();
-		return json;
-	};
+	}
 
 	virtual void deserialize(nlohmann::json json) = 0;
 

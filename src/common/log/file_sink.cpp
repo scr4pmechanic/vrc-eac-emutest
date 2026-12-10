@@ -39,7 +39,7 @@ void file_sink::flush() {
 
 // Severity is unused; every line carries the tag and the function instead.
 bool file_sink::write_line(plog::Severity, const char* function, const std::wstring& message) {
-	const auto utf8 = text::to_utf8(log_format::prefix(function) + message + L"\n");
+	const auto utf8 = text::as_utf8(log_format::prefix(function) + message + L"\n");
 	if (utf8.empty()) {
 		return false;
 	}
@@ -57,6 +57,12 @@ bool file_sink::write_line(plog::Severity, const char* function, const std::wstr
 	// The handle went stale. Reopen once and drop the record if that fails too.
 	CloseHandle(m_file);
 	m_file = INVALID_HANDLE_VALUE;
+
+	// Cleared, not left as-is: ensure() refuses while now < m_retry_after, and that value
+	// was set to open time + 1 s, so a write failing right after the open used to drop the
+	// record even though the file reopened fine.
+	m_retry_after = 0;
+
 	return ensure()
 		&& WriteFile(m_file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != 0;
 }
@@ -72,7 +78,7 @@ bool file_sink::ensure() {
 	}
 	m_retry_after = now + OPEN_RETRY_MS;
 
-	const auto wide = text::to_wide(m_path);
+	const auto wide = text::as_wide(m_path);
 	if (wide.empty()) {
 		return false;
 	}

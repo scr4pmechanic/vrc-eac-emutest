@@ -12,10 +12,12 @@
 #include "hv/requests.h"
 #include "sock/packet_sender.h"
 
+// Declaration order: instance, address, http_port, mutexes, shared_secret, ca_file,
+// ssl_options, the three flags, then client and sender.
 emulator_client::emulator_client(std::string address, int http_port, std::string secret, std::string ca_file,
 	bool use_tls, bool verify, bool allow_plaintext)
 	: address(std::move(address)), http_port(http_port),
-	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)), client(),
+	  shared_secret(std::move(secret)), ca_file(std::move(ca_file)),
 	  tls_enabled(use_tls), verify_peer(verify), plaintext_allowed(allow_plaintext) {
 	instance = this;
 }
@@ -39,6 +41,11 @@ void emulator_client::connect(const int tcp_port) {
 }
 
 void emulator_client::send_packet(std::shared_ptr<packet> packet) {
+	if (packet == nullptr) {
+		PLOGW.printf("Packet dropped, nothing to send");
+		return;
+	}
+
 	// An EOS call before EOS_Initialize has no transport yet.
 	if (sender == nullptr) {
 		PLOGW.printf("Packet dropped, transport not started: name=%s", packet->get_name().c_str());
@@ -75,7 +82,9 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 		return nullptr;
 	}
 
-	if (!json.is_object() || !json.contains("id")) {
+	// is_number_integer() as well as contains(): get<int>() throws on a string or an
+	// object, and this runs inside an EOS export where nothing catches.
+	if (!json.is_object() || !json.contains("id") || !json["id"].is_number_integer()) {
 		PLOGE.printf("[HTTP] Response has no id");
 		return nullptr;
 	}
@@ -86,12 +95,23 @@ std::shared_ptr<response> emulator_client::_request(std::shared_ptr<request> con
 	}
 
 	const auto response_id = json["id"].get<int>();
+	if (response_id < 0 || response_id > 255) {
+		PLOGF.printf("Invalid request id: %d", response_id);
+		return nullptr;
+	}
+
 	auto response = session_factory::create_response(static_cast<unsigned char>(response_id));
 	if (response == nullptr) {
 		PLOGF.printf("Invalid request id: %d", response_id);
 		return nullptr;
 	}
 
-	response->deserialize(json);
+	try {
+		response->deserialize(json);
+	} catch (const std::exception& error) {
+		PLOGE.printf("[HTTP] Response could not be deserialized: %s", error.what());
+		return nullptr;
+	}
+
 	return response;
 }

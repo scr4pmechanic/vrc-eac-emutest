@@ -9,9 +9,9 @@
 
 #include "nullable_string.h"
 
-// Decoder for one frame. Owns a private copy, so the transport buffer can be
-// released immediately, and clamps every read so a truncated frame yields zero
-// values instead of reading past the copy.
+// Decoder for one frame. Owns a private copy, so the transport buffer can be released
+// immediately, and clamps every read so a truncated frame yields zero values instead of
+// reading past the copy.
 class read_stream {
 public:
 	read_stream(const void* data, const size_t size) : buffer(size) {
@@ -44,11 +44,15 @@ public:
 
 	template <typename T>
 	T read_as() {
-		const auto* at = reinterpret_cast<const T*>(read(sizeof(T)));
+		// memcpy, not a cast: a string of odd length leaves position odd, and dereferencing
+		// a misaligned T* is undefined.
+		T value{};
+		const auto* at = read(sizeof(T));
 		if (at == nullptr) {
-			return T{};
+			return value;
 		}
-		return *at;
+		std::memcpy(&value, at, sizeof(T));
+		return value;
 	}
 
 	[[nodiscard]] nullable_string read_string() {
@@ -68,12 +72,11 @@ public:
 			return {};
 		}
 
-		const auto* at = reinterpret_cast<const char*>(read(static_cast<size_t>(length)));
+		const auto* at = read(static_cast<size_t>(length));
 		return nullable_string(std::string(at, static_cast<size_t>(length)));
 	}
 
-	// Kept for source compatibility. Storage is a vector now, so this is a no-op
-	// and a double close is harmless.
+	// Storage is a vector, so this is a no-op and a double close is harmless.
 	void close() const {}
 
 private:

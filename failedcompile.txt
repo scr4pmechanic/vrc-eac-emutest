@@ -1,0 +1,466 @@
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest>cmake -B build -DCMAKE_BUILD_TYPE=Release
+-- Building for: Ninja
+-- The C compiler identification is MSVC 19.44.35229.0
+-- The CXX compiler identification is MSVC 19.44.35229.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring third-party dependencies...
+-- Fetching plog...
+CMake Deprecation Warning at build/_deps/plog-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.5 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value or use a ...<max> suffix to tell
+  CMake that the project does not need compatibility with older versions.
+
+
+-- Fetching minhook...
+-- Fetching crashlog...
+-- Configuring trimmed static OpenSSL...
+-- Using perl 5.042003 at C:/Strawberry/perl/bin/perl.exe
+-- Building OpenSSL with the toolchain from C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Auxiliary/Build/vcvars64.bat
+-- Downloading jom for parallel OpenSSL compilation...
+-- jom unavailable; falling back to nmake with CL=/MP
+-- OpenSSL configured with: Configure;VC-WIN64A;no-shared;no-tests;no-apps;no-docs;no-asm;no-makedepend;no-unit-test;--prefix=C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/openssl-install;--libdir=lib;no-legacy;no-engine;no-dso;no-module;no-hw;no-comp;no-ssl3;no-weak-ssl-ciphers;no-autoload-config;no-quic;no-dtls;no-dgram;no-srtp;no-ssl-trace;no-async;no-ui;no-ui-console;no-err;no-filenames;no-multiblock;no-stdio;no-dsa;no-dh;no-psk;no-srp;no-nextprotoneg;no-capieng;no-ec2m;no-sm2;no-sm3;no-sm4;no-whirlpool;no-camellia;no-seed;no-aria;no-blake2;no-bf;no-cast;no-des;no-rc2;no-rc4;no-md2;no-md4;no-rmd160;no-idea;no-mdc2;no-rc5;no-cms;no-ts;no-ocsp;no-ct;no-gost;no-cmp;no-http;no-ssl3-method;no-tls1-method;no-tls1_1-method;no-tls1_2-method;no-fips;no-afalgeng;no-ml-dsa;no-ml-kem;no-slh-dsa;no-deprecated;no-tls1;no-tls1_1;/W0;/WX-
+-- Fetching libhv...
+-- CMAKE_SOURCE_DIR=C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest
+-- CMAKE_CURRENT_SOURCE_DIR=C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src
+-- Looking for include file stdbool.h
+-- Looking for include file stdbool.h - found
+-- Looking for include file stdint.h
+-- Looking for include file stdint.h - found
+-- Looking for include file stdatomic.h
+-- Looking for include file stdatomic.h - not found
+-- Looking for include file sys/types.h
+-- Looking for include file sys/types.h - found
+-- Looking for include file sys/stat.h
+-- Looking for include file sys/stat.h - found
+-- Looking for include file sys/time.h
+-- Looking for include file sys/time.h - not found
+-- Looking for include file fcntl.h
+-- Looking for include file fcntl.h - found
+-- Looking for include file pthread.h
+-- Looking for include file pthread.h - not found
+-- Looking for include file endian.h
+-- Looking for include file endian.h - not found
+-- Looking for include file sys/endian.h
+-- Looking for include file sys/endian.h - not found
+-- Looking for gettid
+-- Looking for gettid - not found
+-- Looking for strlcpy
+-- Looking for strlcpy - not found
+-- Looking for strlcat
+-- Looking for strlcat - not found
+-- Looking for clock_gettime
+-- Looking for clock_gettime - not found
+-- Looking for gettimeofday
+-- Looking for gettimeofday - not found
+-- Looking for pthread_spin_lock
+-- Looking for pthread_spin_lock - not found
+-- Looking for pthread_mutex_timedlock
+-- Looking for pthread_mutex_timedlock - not found
+-- Looking for sem_timedwait
+-- Looking for sem_timedwait - not found
+-- Looking for pipe
+-- Looking for pipe - not found
+-- Looking for socketpair
+-- Looking for socketpair - not found
+-- Looking for eventfd
+-- Looking for eventfd - not found
+-- Looking for setproctitle
+-- Looking for setproctitle - not found
+-- CMAKE_LIBRARY_OUTPUT_DIRECTORY=C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/lib
+-- CMAKE_BUILD_TYPE=Release
+-- Could NOT find OpenSSL, try to set the path to OpenSSL root folder in the system variable OPENSSL_ROOT_DIR (missing: OPENSSL_CRYPTO_LIBRARY)
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hv.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hconfig.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hexport.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hplatform.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hdef.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hatomic.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/herr.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/htime.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hmath.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hbase.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hversion.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hsysinfo.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hproc.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hthread.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hmutex.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hsocket.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hlog.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hbuf.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hmain.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hendian.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hssl.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hloop.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/nlog.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/base64.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/md5.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/sha1.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hmap.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hstring.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hfile.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hpath.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hdir.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hurl.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hscope.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hthreadpool.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hasync.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/hobjectpool.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/ifconfig.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/iniparser.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/json.hpp
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/singleton.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/ThreadLocalStorage.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/Buffer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/Channel.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/Event.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/EventLoop.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/EventLoopThread.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/EventLoopThreadPool.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/Status.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/TcpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/TcpServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/UdpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/UdpServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/httpdef.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/wsdef.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/http_content.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpMessage.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpParser.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/WebSocketParser.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/WebSocketChannel.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpService.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpContext.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpResponseWriter.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/WebSocketServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/HttpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/requests.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/axios.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/AsyncHttpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-build/include/hv/WebSocketClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hv.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hconfig.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hexport.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hplatform.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hdef.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hatomic.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/herr.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/htime.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hmath.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hbase.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hversion.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hsysinfo.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hproc.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hthread.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hmutex.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hsocket.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hlog.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hbuf.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hmain.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hendian.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hssl.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hloop.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/nlog.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/base64.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/md5.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/sha1.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hmap.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hstring.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hfile.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hpath.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hdir.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hurl.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hscope.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hthreadpool.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hasync.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/hobjectpool.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/ifconfig.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/iniparser.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/json.hpp
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/singleton.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/ThreadLocalStorage.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/Buffer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/Channel.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/Event.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/EventLoop.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/EventLoopThread.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/EventLoopThreadPool.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/Status.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/TcpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/TcpServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/UdpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/UdpServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/httpdef.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/wsdef.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/http_content.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpMessage.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpParser.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/WebSocketParser.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/WebSocketChannel.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpService.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpContext.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpResponseWriter.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/WebSocketServer.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/HttpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/requests.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/axios.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/AsyncHttpClient.h
+-- Installing: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/include/hv/WebSocketClient.h
+-- libhv: patched ssl/openssl.c (verify-location and file-key paths)
+-- libhv: patched event/epoll.c (epoll handle type)
+-- libhv: patched event/nio.c (handshake failure severity)
+CMake Warning at dependencies/libhv/CMakeLists.txt:59 (message):
+  libhv patch target missing:
+  C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/_deps/libhv-src/http/client/TcpClient.h
+Call Stack (most recent call first):
+  dependencies/libhv/CMakeLists.txt:258 (eosemulator_patch_libhv)
+
+
+CMake Warning at dependencies/libhv/CMakeLists.txt:269 (message):
+  libhv: TcpClient.h connect timeout line not found, severity unchanged
+
+
+-- libhv: patched CMakeLists.txt (quiet OpenSSL lookup)
+-- EOSSDK-Win64-Shipping: Linking bundled static OpenSSL
+-- version: Linking bundled static OpenSSL
+-- Configuring done (37.2s)
+-- Generating done (0.2s)
+-- Build files have been written to: C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build
+
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest>cmake --build build --config Release
+[0/2] Re-checking globbed directories...
+[10/220] Performing build step for 'openssl_build'
+[20/220] Performing install step for 'openssl_build'
+[158/220] Building CXX object CMakeFiles\eosemulator_common.dir\src\common\log\console_sink.cpp.obj
+FAILED: CMakeFiles/eosemulator_common.dir/src/common/log/console_sink.cpp.obj
+C:\PROGRA~1\MIB055~1\2022\COMMUN~1\VC\Tools\MSVC\1444~1.352\bin\Hostx64\x64\cl.exe  /nologo /TP -DHV_STATICLIB -DWITH_OPENSSL=1 -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\includes -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\minhook-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\plog-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\libhv-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\openssl-install\include -external:W0 /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++latest -MT /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest\ /d1trimfile:z:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:z:C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\ /d1trimfile:\C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:\C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build\ /d1trimfile:z:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:z:C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\ /d1trimfile:\C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:\C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\ /O2 /Oi /Gy /Gw /GL /GS- /Zc:inline /W4 /external:anglebrackets /external:W0 /showIncludes @CMakeFiles\eosemulator_common.dir\src\common\log\console_sink.cpp.obj.modmap /FoCMakeFiles\eosemulator_common.dir\src\common\log\console_sink.cpp.obj /FdCMakeFiles\eosemulator_common.dir\ /FS -c C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): error C2664: 'std::wstring text::as_wide(const std::string &)': cannot convert argument 1 from 'const plog::util::nchar *' to 'const std::string &'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: Reason: cannot convert from 'const plog::util::nchar *' to 'const std::string'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string': no overloaded function could convert all the argument types
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(781): note: could be 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::nullptr_t)'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::nullptr_t)': cannot convert argument 1 from 'const plog::util::nchar *' to 'std::nullptr_t'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: nullptr can only be converted to pointer or handle types
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(768): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )'
+        with
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )': cannot convert argument 1 from 'const plog::util::nchar *' to 'const _Elem *const '
+        with
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1340): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)': cannot convert argument 1 from 'const plog::util::nchar *' to 'std::initializer_list<_Elem>'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+        and
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: Conversion requires a second user-defined-conversion operator or constructor
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1157): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Ty &,const unsigned __int64,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1011): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::from_range_t,_Rng &&,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(798): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(_Iter,_Iter,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(792): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const unsigned __int64,const _Elem,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(775): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(762): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: while trying to match the argument list '(const plog::util::nchar *)'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common/sys/text.h(7): note: see declaration of 'text::as_wide'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\console_sink.cpp(18): note: while trying to match the argument list '(const plog::util::nchar *)'
+[160/220] Building CXX object CMakeFiles\eosemulator_common.dir\src\common\log\router.cpp.obj
+FAILED: CMakeFiles/eosemulator_common.dir/src/common/log/router.cpp.obj
+C:\PROGRA~1\MIB055~1\2022\COMMUN~1\VC\Tools\MSVC\1444~1.352\bin\Hostx64\x64\cl.exe  /nologo /TP -DHV_STATICLIB -DWITH_OPENSSL=1 -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\includes -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\minhook-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\plog-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\libhv-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\openssl-install\include -external:W0 /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++latest -MT /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest\ /d1trimfile:z:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:z:C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\ /d1trimfile:\C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:\C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build\ /d1trimfile:z:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:z:C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\ /d1trimfile:\C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:\C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\ /O2 /Oi /Gy /Gw /GL /GS- /Zc:inline /W4 /external:anglebrackets /external:W0 /showIncludes @CMakeFiles\eosemulator_common.dir\src\common\log\router.cpp.obj.modmap /FoCMakeFiles\eosemulator_common.dir\src\common\log\router.cpp.obj /FdCMakeFiles\eosemulator_common.dir\ /FS -c C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): error C2664: 'std::wstring text::as_wide(const std::string &)': cannot convert argument 1 from 'const plog::util::nchar *' to 'const std::string &'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: Reason: cannot convert from 'const plog::util::nchar *' to 'const std::string'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string': no overloaded function could convert all the argument types
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(781): note: could be 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::nullptr_t)'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::nullptr_t)': cannot convert argument 1 from 'const plog::util::nchar *' to 'std::nullptr_t'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: nullptr can only be converted to pointer or handle types
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(768): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )'
+        with
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )': cannot convert argument 1 from 'const plog::util::nchar *' to 'const _Elem *const '
+        with
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1340): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)': cannot convert argument 1 from 'const plog::util::nchar *' to 'std::initializer_list<_Elem>'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+        and
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: Conversion requires a second user-defined-conversion operator or constructor
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1157): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Ty &,const unsigned __int64,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1011): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::from_range_t,_Rng &&,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(798): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(_Iter,_Iter,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(792): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const unsigned __int64,const _Elem,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(775): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(762): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: while trying to match the argument list '(const plog::util::nchar *)'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common/sys/text.h(7): note: see declaration of 'text::as_wide'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\router.cpp(19): note: while trying to match the argument list '(const plog::util::nchar *)'
+[161/220] Building CXX object CMakeFiles\eosemulator_common.dir\src\common\log\file_sink.cpp.obj
+FAILED: CMakeFiles/eosemulator_common.dir/src/common/log/file_sink.cpp.obj
+C:\PROGRA~1\MIB055~1\2022\COMMUN~1\VC\Tools\MSVC\1444~1.352\bin\Hostx64\x64\cl.exe  /nologo /TP -DHV_STATICLIB -DWITH_OPENSSL=1 -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\includes -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src -IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\minhook-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\plog-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\_deps\libhv-src\include -external:IC:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\openssl-install\include -external:W0 /DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG -std:c++latest -MT /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest\ /d1trimfile:z:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:z:C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\ /d1trimfile:\C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/ /d1trimfile:\C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build\ /d1trimfile:z:C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:z:C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\ /d1trimfile:\C:/Users/sjame/Desktop/apollosclient/vrc-eac-emutest/build/ /d1trimfile:\C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\build\ /O2 /Oi /Gy /Gw /GL /GS- /Zc:inline /W4 /external:anglebrackets /external:W0 /showIncludes @CMakeFiles\eosemulator_common.dir\src\common\log\file_sink.cpp.obj.modmap /FoCMakeFiles\eosemulator_common.dir\src\common\log\file_sink.cpp.obj /FdCMakeFiles\eosemulator_common.dir\ /FS -c C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): error C2664: 'std::wstring text::as_wide(const std::string &)': cannot convert argument 1 from 'const plog::util::nchar *' to 'const std::string &'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: Reason: cannot convert from 'const plog::util::nchar *' to 'const std::string'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string': no overloaded function could convert all the argument types
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(781): note: could be 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::nullptr_t)'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::nullptr_t)': cannot convert argument 1 from 'const plog::util::nchar *' to 'std::nullptr_t'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: nullptr can only be converted to pointer or handle types
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(768): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )'
+        with
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const )': cannot convert argument 1 from 'const plog::util::nchar *' to 'const _Elem *const '
+        with
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: Types pointed to are unrelated; conversion requires reinterpret_cast, C-style cast or parenthesized function-style cast
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1340): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: 'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::initializer_list<_Elem>,const _Alloc &)': cannot convert argument 1 from 'const plog::util::nchar *' to 'std::initializer_list<_Elem>'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+        and
+        [
+            _Elem=char
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: Conversion requires a second user-defined-conversion operator or constructor
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1157): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Ty &,const unsigned __int64,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(1011): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(std::from_range_t,_Rng &&,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(798): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(_Iter,_Iter,const _Alloc &)'
+        with
+        [
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(792): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const unsigned __int64,const _Elem,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(775): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\include\xstring(762): note: or       'std::basic_string<char,std::char_traits<char>,std::allocator<char>>::basic_string(const _Elem *const ,const unsigned __int64,const _Alloc &)'
+        with
+        [
+            _Elem=char,
+            _Alloc=std::allocator<char>
+        ]
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: while trying to match the argument list '(const plog::util::nchar *)'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common/sys/text.h(7): note: see declaration of 'text::as_wide'
+C:\Users\sjame\Desktop\apollosclient\vrc-eac-emutest\src\common\log\file_sink.cpp(17): note: while trying to match the argument list '(const plog::util::nchar *)'
+[175/220] Building CXX object CMakeFiles\eosemulator_common.dir\src\common\config\identity.cpp.obj
+ninja: build stopped: subcommand failed.

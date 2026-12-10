@@ -2,19 +2,17 @@
 
 #include "common/api/session_id.h"
 
-nlohmann::json login_response::serialize(nlohmann::json& json) {
-	json = response::serialize(json);
+void login_response::serialize(nlohmann::json& json) {
+	response::serialize(json);
 	json["result_code"] = result_code;
 	json["local_user_id"] = local_user_id;
 	json["continuance_token"] = continuance_token;
-
-	return json;
 }
 
 void login_response::deserialize(nlohmann::json json) {
-	result_code = json["result_code"].get<int>();
-	local_user_id = json["local_user_id"].get<EOS_ProductUserId>();
-	continuance_token = json["continuance_token"].get<EOS_ContinuanceToken>();
+	result_code = static_cast<EOS_EResult>(json.value("result_code", 0));
+	local_user_id = static_cast<EOS_ProductUserId>(json.value("local_user_id", 0ull));
+	continuance_token = static_cast<EOS_ContinuanceToken>(json.value("continuance_token", 0ull));
 }
 
 unsigned char login_response::get_id() {

@@ -5,9 +5,9 @@
 
 class login_status_request : public request {
 public:
-	EOS_ProductUserId user_id;
+	EOS_ProductUserId user_id = 0;
 
-	nlohmann::json serialize(nlohmann::json& json) override;
+	void serialize(nlohmann::json& json) override;
 
 	void deserialize(nlohmann::json json) override;
 

@@ -1,7 +1,9 @@
 #include "common/libhv/hv_log.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #include <hv/hlog.h>
@@ -25,6 +27,12 @@ namespace {
 		"EventLoop",
 		"]=>[",
 	};
+
+	// The probe alert and libhv's repeat of it can land on different threads, so this is a
+	// timestamp rather than a thread_local flag.
+	std::mutex alert_mutex;
+	std::chrono::steady_clock::time_point alert_at{};
+	constexpr auto ALERT_WINDOW = std::chrono::milliseconds(500);
 
 	plog::Severity severity_of(const int level) {
 		switch (level) {
@@ -87,18 +95,21 @@ namespace {
 		// The transport probe opens a plaintext request against the TLS port, so every
 		// session starts with an OpenSSL protocol error and libhv's repeat of it. Neither is
 		// a fault; drop both rather than printing a pair of errors per launch.
-		static thread_local bool probe_alert = false;
-
 		if (message.find("SSL routines::http request") != std::string::npos) {
-			probe_alert = true;
+			std::lock_guard lock(alert_mutex);
+			alert_at = std::chrono::steady_clock::now();
 			return;
 		}
 
-		if (probe_alert && message.find("tls server handshake failed") != std::string::npos) {
-			probe_alert = false;
-			return;
+		if (message.find("tls server handshake failed") != std::string::npos) {
+			std::lock_guard lock(alert_mutex);
+			const bool paired = alert_at.time_since_epoch().count() != 0
+				&& std::chrono::steady_clock::now() - alert_at < ALERT_WINDOW;
+			alert_at = {};
+			if (paired) {
+				return;
+			}
 		}
-		probe_alert = false;
 
 		for (const char* quiet : QUIET) {
 			if (message.find(quiet) != std::string::npos) {

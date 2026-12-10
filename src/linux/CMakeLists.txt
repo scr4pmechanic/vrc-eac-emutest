@@ -2,6 +2,7 @@ add_library(version SHARED
     dllmain.cpp
     bootstrapper.cpp
     bootstrapper.h
+    version.rc
     exports.def
 
     forwarding/exports.cpp
@@ -57,10 +58,22 @@ set_target_properties(version PROPERTIES
     FOLDER "Targets"
 )
 
+# The resource is the one piece of identity the game can read without touching code:
+# without it the proxy carries no CompanyName, no FileVersion and no original filename,
+# while the system DLL it stands in for carries all three.
+#
+# /c65001 is an rc.exe switch. On the target it lands on cl, which does not know it and
+# warns D9002 once per source; on the source it lands on rc, which is the tool that reads
+# the file.
+if(MSVC)
+    set_source_files_properties(version.rc PROPERTIES COMPILE_OPTIONS "/c65001")
+endif()
+
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" PREFIX "Source Files" FILES
     dllmain.cpp
     bootstrapper.cpp
     bootstrapper.h
+    version.rc
     exports.def
     forwarding/exports.cpp
     forwarding/forwarder.cpp

@@ -121,6 +121,9 @@ if(MSVC)
         $<$<CONFIG:Release>:/Gw>
         $<$<CONFIG:Release>:/GL>
         $<$<CONFIG:Release>:/GS->
+        # Drops unreferenced COMDATs at compile time instead of leaving them for the
+        # linker, so the .obj and the IL stream are both smaller.
+        $<$<CONFIG:Release>:/Zc:inline>
     )
 
     if(EOSEMULATOR_DEBUG_INFO)

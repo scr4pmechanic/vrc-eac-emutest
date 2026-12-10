@@ -2,15 +2,13 @@
 
 #include "common/api/session_id.h"
 
-nlohmann::json login_status_response::serialize(nlohmann::json& json) {
-	json = response::serialize(json);
+void login_status_response::serialize(nlohmann::json& json) {
+	response::serialize(json);
 	json["status"] = status;
-
-	return json;
 }
 
 void login_status_response::deserialize(nlohmann::json json) {
-	status = json["status"];
+	status = static_cast<EOS_ELoginStatus>(json.value("status", 0));
 }
 
 unsigned char login_status_response::get_id() {

@@ -4,10 +4,10 @@
 #include <plog/Log.h>
 
 #include "../emulator_client.h"
-#include "common/utils.h"
 #include "common/eos/eos_api.h"
 #include "common/eos/eos_platform_types.h"
 #include "common/protocol/packets/create_platform_packet.h"
+#include "common/utils.h"
 #include "eos_platform_impl.h"
 
 namespace {
@@ -100,12 +100,12 @@ DummyEOS_Platform_Tick(EOS_HPlatform) {
 
 EOS_DECLARE_FUNC(EOS_HConnect)
 DummyEOS_Platform_GetConnectInterface(EOS_HPlatform) {
-	PLOG_INFO.printf("EOS_Platform_GetConnectInterface called");
+	PLOGI.printf("EOS_Platform_GetConnectInterface called");
 	return CONNECT_HANDLE;
 }
 
 EOS_DECLARE_FUNC(EOS_HAntiCheatClient)
 DummyEOS_Platform_GetAntiCheatClientInterface(EOS_HPlatform) {
-	PLOG_INFO.printf("EOS_Platform_GetAntiCheatClientInterface called");
+	PLOGI.printf("EOS_Platform_GetAntiCheatClientInterface called");
 	return ANTICHEAT_HANDLE;
 }

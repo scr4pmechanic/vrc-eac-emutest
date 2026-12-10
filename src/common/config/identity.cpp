@@ -57,8 +57,8 @@ void config::migrate_legacy(const std::string& directory, const side owner) {
 		out["ip"] = parsed["ip"];
 	}
 
-	// tls is the only switch now. An old require_tls folds into it.
-	out["tls"] = read_bool(parsed, "require_tls", false) || read_bool(parsed, "tls", false);
+	// tls is the only switch now, and it defaults on. An old require_tls folds into it.
+	out["tls"] = read_bool(parsed, "require_tls", true) || read_bool(parsed, "tls", true);
 
 	if (paths::write_file(path(owner), out.dump(4))) {
 		PLOGI.printf("Migrated config.json to %s", file_name(owner));

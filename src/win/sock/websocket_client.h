@@ -17,12 +17,10 @@ class websocket_client {
 	hv::WebSocketClient client;
 	std::shared_ptr<packet_handler> handler;
 
-	// Live sockets, not a bool: libhv can have a new connection open before the old one's
-	// close is delivered, and a stale close must not mark the transport down.
+	// Live sockets, not a bool: libhv opens the replacement before the old close lands.
 	std::atomic<int> live_connections = 0;
 
-	// Handlers call into the game and the real SDK, which blocks; run on libhv's IO thread
-	// they stalled the pong reply. One ordered worker keeps the IO thread free.
+	// Handlers block on the game and the real SDK; on the IO thread they stall the pong.
 	std::deque<std::shared_ptr<packet>> pending_handlers;
 	std::mutex queue_mutex;
 	std::condition_variable queue_cv;
@@ -34,8 +32,7 @@ class websocket_client {
 	std::atomic<bool> tls = false;
 	std::atomic<bool> stopped = false;
 
-	// Whether a failed TLS attempt may reopen in plaintext. Only true when the probe could
-	// not tell the two apart.
+	// Only true when the probe could not tell TLS from plaintext.
 	bool allow_plaintext = false;
 
 	void handle_receive(std::string const& msg);
@@ -47,8 +44,7 @@ class websocket_client {
 	void retry_plain();
 
 public:
-	// use_tls picks the scheme. plaintext_ok only matters when use_tls is set and decides
-	// whether a timeout falls back.
+	// use_tls picks the scheme. plaintext_ok only decides whether a TLS timeout falls back.
 	void run(std::string const& server_address, int port, bool use_tls, bool plaintext_ok);
 	void stop();
 
@@ -56,7 +52,7 @@ public:
 
 	hv::WebSocketClient& getWebsocketClient();
 
-	// The opcode is ws_opcode, not int: it is a scoped enum on libhv's side.
+	// ws_opcode is a scoped enum on libhv's side, so it is not an int here.
 	int send(const char* data, int size, ws_opcode opcode = WS_OPCODE_BINARY) {
 		return client.send(data, size, opcode);
 	}

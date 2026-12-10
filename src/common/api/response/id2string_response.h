@@ -6,11 +6,12 @@
 
 class id2string_response : public response {
 public:
-	EOS_EResult result;
+	// Initialised, not left indeterminate: a partial deserialize would otherwise be read.
+	EOS_EResult result = static_cast<EOS_EResult>(0);
 	nullable_string buffer;
-	int32_t buffer_size;
+	int32_t buffer_size = 0;
 
-	nlohmann::json serialize(nlohmann::json& json) override;
+	void serialize(nlohmann::json& json) override;
 
 	void deserialize(nlohmann::json json) override;
 

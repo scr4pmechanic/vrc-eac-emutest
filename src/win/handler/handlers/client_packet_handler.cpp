@@ -157,7 +157,7 @@ void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {
 	}
 
 	// The certificate is regenerated per process and never written down, so this is the
-	// only description of the peer the client ever gets. It is stable for the life of the
+	// only description of the peer the client gets. It is stable for the life of the
 	// server, so a change mid-run is a different peer, not a rotation.
 	const auto known = instance->fingerprint();
 	if (handshake->server_fingerprint.empty()) {
@@ -168,6 +168,9 @@ void client_packet_handler::handle_handshake(std::shared_ptr<packet> packet) {
 	} else if (known != handshake->server_fingerprint) {
 		PLOGE.printf("Server certificate changed mid-run: was=%s now=%s",
 			known.c_str(), handshake->server_fingerprint.c_str());
+		// Adopt the new value, or every later reconnect compares against the stale one
+		// and errors again.
+		instance->set_fingerprint(handshake->server_fingerprint);
 		instance->clear_secret();
 	}
 
@@ -209,6 +212,11 @@ void client_packet_handler::handle_notify_msg_to_server(std::shared_ptr<packet> 
 	auto notify_message = std::static_pointer_cast<notify_message_to_server_packet>(packet);
 	if (notify_message->base64_message_data == nullptr) {
 		PLOGE.printf("Empty notify-message packet");
+		return;
+	}
+
+	if (notify_message->message_data_size < 0) {
+		PLOGE.printf("Notify-message packet declares a negative size: %d", notify_message->message_data_size);
 		return;
 	}
 

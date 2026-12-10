@@ -20,6 +20,8 @@ namespace {
 			return {};
 		}
 
+		// length == MAX_PATH means the path may have been cut short; a MAX_PATH buffer
+		// cannot tell, so the truncation is accepted.
 		std::wstring dir(path, length);
 		const auto slash = dir.find_last_of(L"\\/");
 		if (slash != std::wstring::npos) {
@@ -30,21 +32,33 @@ namespace {
 }
 
 std::string paths::executable_directory() {
-	return text::to_utf8(game_directory());
+	return text::as_utf8(game_directory());
 }
 
 std::optional<std::string> paths::read_file(const std::string& path) {
-	// Sized up front; the iterator form copied a byte at a time through a streambuf.
 	std::ifstream stream(path, std::ios::binary | std::ios::ate);
 	if (!stream) {
 		return std::nullopt;
 	}
 
-	const auto size = static_cast<size_t>(stream.tellg());
+	// tellg() answers -1 for things that open without a size, a directory being the usual
+	// one. Cast straight to size_t and that becomes SIZE_MAX, which no string can hold.
+	const auto end = stream.tellg();
+	if (end < 0) {
+		return std::nullopt;
+	}
+
+	const auto size = static_cast<size_t>(end);
 	std::string content(size, '\0');
 	if (size > 0) {
 		stream.seekg(0);
 		stream.read(content.data(), static_cast<std::streamsize>(size));
+
+		// Short read: keep what actually arrived rather than a buffer of NULs.
+		const auto got = static_cast<size_t>(stream.gcount());
+		if (got != size) {
+			content.resize(got);
+		}
 	}
 	return content;
 }
@@ -52,8 +66,8 @@ std::optional<std::string> paths::read_file(const std::string& path) {
 bool paths::write_file(const std::string& path, const std::string& content) {
 	const std::string temporary = path + "." + std::to_string(GetCurrentProcessId()) + "."
 		+ std::to_string(counter.fetch_add(1)) + ".tmp";
-	const auto wide_temporary = text::to_wide(temporary);
-	const auto wide_path = text::to_wide(path);
+	const auto wide_temporary = text::as_wide(temporary);
+	const auto wide_path = text::as_wide(path);
 	if (wide_temporary.empty() || wide_path.empty()) {
 		return false;
 	}

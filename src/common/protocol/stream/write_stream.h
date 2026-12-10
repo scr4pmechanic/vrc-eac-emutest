@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -38,13 +39,16 @@ public:
 		write_as<char>(1); // is valid
 
 		const size_t length = string.length();
-		// Parenthesised: Windows.h defines max() as a macro, which otherwise eats the
-		// ::max() and fails to parse.
-		if (length > static_cast<size_t>((std::numeric_limits<int32_t>::max)())) {
-			PLOGE.printf("string of %zu bytes exceeds the int32 length field", length);
+
+		// Both parenthesised: Windows.h defines min() and max() as macros, and an
+		// unparenthesised std::min( is left as std::( by the preprocessor.
+		constexpr auto limit = static_cast<size_t>((std::numeric_limits<int32_t>::max)());
+		if (length > limit) {
+			PLOGE.printf("string of %zu bytes exceeds the int32 length field, clamping", length);
 		}
-		// The length field is int32; the payload is written whole either way.
-		write_as<int32_t>(static_cast<int32_t>(length));
+
+		// Clamped, not just reported: the cast alone wraps to a negative field.
+		write_as<int32_t>(static_cast<int32_t>((std::min)(length, limit)));
 		write(string.c_str(), length);
 	}
 

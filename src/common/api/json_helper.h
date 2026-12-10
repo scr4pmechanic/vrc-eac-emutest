@@ -14,11 +14,19 @@ public:
 	}
 
 	static void deserialize(nlohmann::json const& json, std::string const& key, nullable_string& val) {
-		if (json.find(key) == json.end()) {
+		// find(), not operator[]: the object is const, and a present-but-null entry would
+		// throw out of get<std::string>().
+		if (!json.is_object()) {
 			val = nullable_string{};
 			return;
 		}
 
-		val = nullable_string(json[key].get<std::string>());
+		const auto entry = json.find(key);
+		if (entry == json.end() || !entry->is_string()) {
+			val = nullable_string{};
+			return;
+		}
+
+		val = nullable_string(entry->get<std::string>());
 	}
 };

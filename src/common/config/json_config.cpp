@@ -1,16 +1,31 @@
 #include "json_config.h"
 
+#include <plog/Log.h>
+
 namespace config {
 	int read_port(const nlohmann::json& config, const char* key, const int fallback) {
-		if (config.contains(key) && config[key].is_number()) {
-			return config[key].get<int>();
+		// The flat key wins; a nested ports object is only an older layout.
+		const nlohmann::json* value = nullptr;
+		if (config.contains(key)) {
+			value = &config[key];
+		} else if (config.contains("ports") && config["ports"].is_object()
+			&& config["ports"].contains(key)) {
+			value = &config["ports"][key];
 		}
 
-		if (config.contains("ports") && config["ports"].is_object()
-			&& config["ports"].contains(key) && config["ports"][key].is_number()) {
-			return config["ports"][key].get<int>();
+		if (value == nullptr || !value->is_number()) {
+			return fallback;
 		}
-		return fallback;
+
+		// Nothing checked this before the value reached setPort(), so a negative or
+		// oversized entry bound nothing at all and the failure surfaced as a missing
+		// listener rather than as a config error.
+		const auto port = value->get<int>();
+		if (port < 1 || port > 65535) {
+			PLOGW.printf("%s is out of range (%d), using %d", key, port, fallback);
+			return fallback;
+		}
+		return port;
 	}
 
 	bool read_bool(const nlohmann::json& config, const char* key, const bool fallback) {
@@ -47,6 +62,15 @@ namespace config {
 		if (level == "error") {
 			return plog::error;
 		}
-		return level == "info" ? plog::info : plog::none;
+		if (level == "none") {
+			return plog::none;
+		}
+		if (level == "info") {
+			return plog::info;
+		}
+
+		// A typo used to return none and silently stop every record.
+		PLOGW.printf("Unknown log level '%s', using info", level.c_str());
+		return plog::info;
 	}
 }

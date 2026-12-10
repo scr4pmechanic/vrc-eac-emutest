@@ -20,9 +20,15 @@ void process::wait_for_acknowledge(const unsigned int seconds, const bool termin
 	// Detached because exit() and system("pause") both run under the loader lock when
 	// reached from DllMain.
 	std::thread([seconds, terminate] {
+		bool acknowledged = false;
 		if (has_console()) {
-			std::getchar();
-		} else {
+			// getchar() answers EOF at once when stdin is redirected or already closed, so
+			// a console alone is not enough to say a key can be read. Only a real character
+			// satisfies the wait; anything else falls through to the timeout.
+			acknowledged = std::getchar() != EOF;
+		}
+
+		if (!acknowledged) {
 			std::this_thread::sleep_for(std::chrono::seconds(seconds));
 		}
 

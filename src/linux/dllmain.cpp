@@ -9,7 +9,6 @@
 #include <plog/Log.h>
 #include <tlhelp32.h>
 
-#include <cstdio>
 #include <optional>
 #include <string>
 #include <thread>
@@ -23,9 +22,14 @@
 #include "servers/websocket_server.h"
 
 namespace {
-	constexpr DWORD SHUTDOWN_GRACE_MS = 100;
-	constexpr int SHUTDOWN_GRACE_STEPS = 50;
+	// Windows allows about 5 s after CTRL_CLOSE_EVENT before it kills the process, so the
+	// fallback has to land inside that window rather than at the boundary.
+	constexpr DWORD SHUTDOWN_GRACE_MS = 50;
+	constexpr int SHUTDOWN_GRACE_STEPS = 40;
 	constexpr unsigned int ACKNOWLEDGE_SECONDS = 25;
+
+	// Bumped when a default changes; see prepare_identity.
+	constexpr int CONFIG_VERSION = 2;
 
 	// This side is the server, so it owns server.json; the win half owns client.json.
 	std::string config_path() {
@@ -69,8 +73,11 @@ namespace {
 			server["names"] = nlohmann::json::array({ ip });
 		}
 
-		server["tls"] = utils::read_bool(parsed, "require_tls", false)
-			|| utils::read_bool(parsed, "tls", false);
+		// TLS is the default; an old require_tls forces it on. Stamped, so the migration is
+		// not repeated and a later explicit false sticks.
+		server["tls"] = utils::read_bool(parsed, "require_tls", true)
+			|| utils::read_bool(parsed, "tls", true);
+		server["config_version"] = CONFIG_VERSION;
 
 		if (utils::write_file(config_path(), server.dump(4))) {
 			PLOGI.printf("Migrated config.json to server.json");
@@ -141,7 +148,10 @@ namespace {
 		}
 
 		PLOGI.printf("Console closing, stopping the main loop");
-		CloseHandle(CreateThread(nullptr, 0, shutdown_thread, nullptr, 0, nullptr));
+		const HANDLE thread = CreateThread(nullptr, 0, shutdown_thread, nullptr, 0, nullptr);
+		if (thread != nullptr) {
+			CloseHandle(thread);
+		}
 		return TRUE;
 	}
 
@@ -153,11 +163,12 @@ namespace {
 		// Loopback by default: /task carries the VRChat auth token. A remote client needs
 		// bind set to its own address or 0.0.0.0.
 		nlohmann::json json;
+		json["config_version"] = CONFIG_VERSION;
 		json["bind"] = "127.0.0.1";
 		json["names"] = nlohmann::json::array();
 		json["tcp"] = 7777;
 		json["http"] = 7778;
-		json["tls"] = false;
+		json["tls"] = true;
 		json["strict_hook"] = true;
 		json["terminate_stale"] = true;
 		json["logger"] = "info";
@@ -238,6 +249,7 @@ BOOL WINAPI DllMain(HINSTANCE, const DWORD fdwReason, LPVOID) {
 		terminate_stale_instances();
 	}
 
+	// read_port() rejects anything out of range, so these are always bindable.
 	bootstrapper::main(utils::read_port(json, "tcp", 7777), utils::read_port(json, "http", 7778));
 
 	return TRUE;

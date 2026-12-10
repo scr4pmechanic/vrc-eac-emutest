@@ -13,22 +13,19 @@
 #include "common/protocol/packet_codec.h"
 
 namespace {
-	// Milliseconds: setPingInterval() takes ms, and this was passing 30, so the client was
-	// pinging every 30 ms while the server pinged every 30 s. libhv also uses the interval
-	// as the pong deadline with no tolerance, so the socket died the moment one pong took
-	// longer than 30 ms over the tunnel.
-	//
-	// 10 s: the deadline is the same number, so this is tolerance as much as cadence. 5 s
-	// lasted a 15 minute session without a false positive, but this link's connect timeouts
-	// run 2.2 s and one slow pong costs the whole session, so the headroom is worth 5 s of
-	// detection.
+	// Milliseconds. Also the pong deadline with no tolerance, so this is tolerance as
+	// much as cadence: the tunnel's connect timeouts run 2.2 s and one slow pong costs
+	// the session.
 	constexpr int PING_INTERVAL_MS = 10000;
 
-	// The default is 10 s, which a dead peer burns before the redial is even scheduled.
-	// Four of those in a row put the observed reconnect at 41 s, past the server's grace.
+	// The default 10 s is burned by a dead peer before the redial is even scheduled.
 	constexpr int CONNECT_TIMEOUT_MS = 2000;
 
 	constexpr size_t MAX_PENDING_HANDLERS = 8192;
+
+	// close() is asynchronous; this bounds the wait for it before reopening.
+	constexpr auto CLOSE_SETTLE_TIMEOUT = std::chrono::milliseconds(500);
+	constexpr auto CLOSE_SETTLE_STEP = std::chrono::milliseconds(10);
 
 	// The server generates its certificate before it binds, so the first connect can land
 	// inside that window.
@@ -125,6 +122,14 @@ void websocket_client::retry_plain() {
 	// following open() does not restart it.
 	tls = false;
 	client.close();
+
+	// The reopen used to land on the next line, while close() was still tearing the
+	// channel down. This runs on the watcher thread, so waiting is free.
+	const auto deadline = std::chrono::steady_clock::now() + CLOSE_SETTLE_TIMEOUT;
+	while (live_connections.load() > 0 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(CLOSE_SETTLE_STEP);
+	}
+
 	open_address(plain_address);
 }
 
@@ -141,8 +146,7 @@ void websocket_client::run(std::string const& server_address, const int port, co
 	client.onopen = [this] {
 		live_connections.fetch_add(1);
 
-		// setPingInterval is a plain setter, so this only re-asserts the value; the timer
-		// itself belongs to the connection libhv has already started by the time this runs.
+		// A re-assert only; the timer belongs to the connection libhv already started.
 		client.setPingInterval(PING_INTERVAL_MS);
 
 		PLOGD.printf("Connection established");
@@ -151,21 +155,23 @@ void websocket_client::run(std::string const& server_address, const int port, co
 		}
 	};
 	client.onclose = [this] {
-		// Decrement only if something is up: a refused connect delivers a close with no
-		// open, and counting that marked the transport down on every retry.
-		int current = live_connections.load();
-		while (current > 0 && !live_connections.compare_exchange_weak(current, current - 1)) {
-		}
-
-		if (current <= 0) {
-			PLOGV.printf("Close for a socket that never opened");
-			return;
+		// A refused connect delivers a close with no open, and counting that marked the
+		// transport down on every retry.
+		int live = live_connections.load();
+		for (;;) {
+			if (live <= 0) {
+				PLOGV.printf("Close for a socket that never opened");
+				return;
+			}
+			if (live_connections.compare_exchange_weak(live, live - 1)) {
+				break;
+			}
 		}
 
 		// libhv reconnects on its own and the replacement can be open before the dying
 		// socket reports its close.
-		if (current - 1 > 0) {
-			PLOGD.printf("Stale connection closed, %d still open", current - 1);
+		if (live - 1 > 0) {
+			PLOGD.printf("Stale connection closed, %d still open", live - 1);
 			return;
 		}
 
@@ -185,8 +191,7 @@ void websocket_client::run(std::string const& server_address, const int port, co
 	reconn.max_delay = 2000;
 	client.setReconnect(&reconn);
 
-	// Before open(): the redial inherits it, and the default 10 s is what turned a single
-	// dropped tunnel into a 41 s outage.
+	// Before open(): the redial inherits it.
 	client.setConnectTimeout(CONNECT_TIMEOUT_MS);
 
 	client.setPingInterval(PING_INTERVAL_MS);

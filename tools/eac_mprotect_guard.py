@@ -31,13 +31,6 @@ MPROTECT_SIGNATURE = bytes.fromhex(
     "48837d8000750abb00000000e996000000"
 )
 
-# This helper builds the platform-specific executable path list. It remained
-# byte-identical across the two EAC builds used to derive and verify the
-# detector, while its image-relative address changed.
-#REPORT_HELPER_SIGNATURE = bytes.fromhex(
-#    "f30f1efa41574156415541544989f455534889fb4883ec48"
-#    "64488b042528000000488944243831c04c8d6c24184c8d7424204c89ef"
-#)
 REPORT_HELPER_SIGNATURE = bytes.fromhex(
     "41574156415541544989f4554889fd534883ec48"
     "64488b042528000000488944243831c0"
@@ -96,6 +89,12 @@ PROLOGUE_STARTS = (
     bytes.fromhex("f30f1efa554889e5"),
     bytes.fromhex("554889e5"),
 )
+
+
+def rel32_reaches(source: int, target: int) -> bool:
+    """Whether a 5-byte E9 at source can encode a jump to target."""
+    delta = target - (source + 5)
+    return -(1 << 31) <= delta < (1 << 31)
 
 
 def _valid_violation_entry_at(
@@ -166,6 +165,7 @@ def find_report_helper_fallback(
             f"report helper fallback is not unique ({len(candidates)} matches: {addrs})"
         )
     return candidates[0]
+
 
 def parse_maps(text: str) -> list[Mapping]:
     mappings = []
@@ -308,7 +308,16 @@ def find_code_cave(
     memory: ProcessMemory,
     executable: list[Mapping],
     size: int,
+    anchor: int | None = None,
 ) -> int:
+    """Nearest padding run of at least `size` bytes that an E9 from `anchor` can reach.
+
+    Both the jump in and the stub's jump back are rel32, and struct.pack truncates
+    silently past that, so distance is the selection criterion rather than file order.
+    """
+    reachable: list[tuple[int, int]] = []
+    nearest: tuple[int, int] | None = None
+
     for mapping in executable:
         data = memory.read(mapping.begin, mapping.end - mapping.begin)
         run_start = None
@@ -317,11 +326,27 @@ def find_code_cave(
             if is_padding:
                 if run_start is None:
                     run_start = index
-            else:
-                if run_start is not None and index - run_start >= size:
-                    return mapping.begin + run_start
-                run_start = None
-    raise DetectionError(f"no executable code cave of at least {size} bytes")
+                continue
+            if run_start is not None and index - run_start >= size:
+                cave = mapping.begin + run_start
+                if anchor is None:
+                    return cave
+                distance = abs(cave - anchor)
+                if rel32_reaches(anchor, cave) and rel32_reaches(cave, anchor + WRAPPER_HEAD_SIZE):
+                    reachable.append((distance, cave))
+                if nearest is None or distance < nearest[0]:
+                    nearest = (distance, cave)
+            run_start = None
+
+    if reachable:
+        return min(reachable)[1]
+
+    if nearest is None:
+        raise DetectionError(f"no executable code cave of at least {size} bytes")
+    raise DetectionError(
+        f"nearest code cave at {nearest[1]:#x} is {nearest[0]:#x} bytes away, "
+        "past the rel32 range of the wrapper"
+    )
 
 
 def build_guard_stub(
@@ -424,14 +449,6 @@ def install_patches(pid: int) -> tuple[int, int, str]:
     executable = executable_mappings(module)
     base = next(mapping.begin for mapping in module if mapping.offset == 0)
 
-    #for m in module:
-    #    print(f"{m.begin:#x}-{m.end:#x} {m.permissions} off={m.offset:#x} {m.path}", flush=True)
-    #mem_tmp = ProcessMemory(pid)
-    #with open("/tmp/eac_exec.bin", "wb") as f:
-    #    for m in executable:
-    #        f.write(mem_tmp.read(m.begin, m.end - m.begin))
-    #mem_tmp.close()
-    #print("dumped /tmp/eac_exec.bin", flush=True)
     memory = ProcessMemory(pid)
     try:
         wrapper = find_unique_pattern(
@@ -446,7 +463,7 @@ def install_patches(pid: int) -> tuple[int, int, str]:
                 raise
             helper = find_report_helper_fallback(memory, executable)
             print(f"report helper (fallback): {helper:#x}", flush=True)
-        
+
         report_entry, report_shape = report_entry_after_helper(
             memory, helper, executable
         )
@@ -456,7 +473,8 @@ def install_patches(pid: int) -> tuple[int, int, str]:
         if not original_wrapper.startswith(MPROTECT_SIGNATURE[:WRAPPER_HEAD_SIZE]):
             raise DetectionError("mprotect wrapper changed during detection")
 
-        cave = find_code_cave(memory, executable, MIN_CODE_CAVE_SIZE)
+        # The cave search covers both directions of the rel32, so no second check here.
+        cave = find_code_cave(memory, executable, MIN_CODE_CAVE_SIZE, wrapper)
         stub = build_guard_stub(base, wrapper, cave, original_wrapper)
         if len(stub) > MIN_CODE_CAVE_SIZE:
             raise DetectionError("guard stub no longer fits the selected code cave")

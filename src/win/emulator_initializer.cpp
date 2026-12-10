@@ -8,6 +8,9 @@
 #include "win/emulator_client.h"
 
 namespace {
+	// Bumped when a default changes; see the upgrade block in init().
+	constexpr int CONFIG_VERSION = 2;
+
 	// This side is the client, so it owns client.json.
 	std::string config_path() {
 		const auto dir = utils::executable_directory();
@@ -48,8 +51,11 @@ namespace {
 			}
 		}
 
-		client["tls"] = utils::read_bool(parsed, "require_tls", false)
-			|| utils::read_bool(parsed, "tls", false);
+		// TLS is the default; an old require_tls forces it on. Stamped, so the migration is
+		// not repeated and a later explicit false sticks.
+		client["tls"] = utils::read_bool(parsed, "require_tls", true)
+			|| utils::read_bool(parsed, "tls", true);
+		client["config_version"] = CONFIG_VERSION;
 
 		if (utils::write_file(config_path(), client.dump(4))) {
 			PLOGI.printf("Migrated config.json to client.json");
@@ -78,11 +84,14 @@ EmulatorStauts emulator_initializer::init() {
 	const auto path = config_path();
 	std::optional<std::string> config = utils::read_file(path);
 	if (!config.has_value()) {
+		// TLS is the default: the handshake secret and the whole stream are cleartext
+		// without it.
 		nlohmann::json json;
+		json["config_version"] = CONFIG_VERSION;
 		json["ip"] = "127.0.0.1";
 		json["tcp"] = 7777;
 		json["http"] = 7778;
-		json["tls"] = false;
+		json["tls"] = true;
 		json["logger"] = "info";
 		utils::write_file(path, json.dump(4));
 
@@ -102,6 +111,17 @@ EmulatorStauts emulator_initializer::init() {
 	if (!json.is_object()) {
 		PLOGE.printf("client.json does not contain an object");
 		return EmulatorStauts::REQUIRED_CLOSE;
+	}
+
+	// A file written before TLS was the default carries no version and may hold
+	// "tls": false purely because that was the default then. Turned on once, then stamped.
+	if (json.value("config_version", 1) < CONFIG_VERSION) {
+		if (json.contains("tls") && json["tls"].is_boolean() && !json["tls"].get<bool>()) {
+			PLOGI.printf("Upgrading client.json to config version %d, turning tls on", CONFIG_VERSION);
+			json["tls"] = true;
+		}
+		json["config_version"] = CONFIG_VERSION;
+		utils::write_file(path, json.dump(4));
 	}
 
 	utils::set_log_level(utils::parse_severity(json));
@@ -141,7 +161,8 @@ EmulatorStauts emulator_initializer::init() {
 		break;
 	}
 
-	// The secret and the certificate fingerprint both arrive in the handshake reply.
+	// The secret and the certificate fingerprint both arrive in the handshake reply, and
+	// the fingerprint is pinned on first use, so the chain itself is not verified.
 	std::string ca_file;
 	const bool verify = false;
 

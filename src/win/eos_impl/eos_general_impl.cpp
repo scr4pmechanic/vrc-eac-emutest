@@ -137,13 +137,13 @@ DummyEOS_Platform_GetNetworkStatus(EOS_HPlatform) {
 
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_Platform_SetApplicationStatus(EOS_HPlatform, const int newStatus) {
-	PLOG_INFO.printf("EOS_Platform_SetApplicationStatus called: newStatus=%d", newStatus);
+	PLOGI.printf("EOS_Platform_SetApplicationStatus called: newStatus=%d", newStatus);
 	return EOS_Success;
 }
 
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_Platform_SetNetworkStatus(EOS_HPlatform, const EOS_ENetworkStatus newStatus) {
-	PLOG_INFO.printf("EOS_Platform_SetNetworkStatus called: newStatus=%d", static_cast<int>(newStatus));
+	PLOGI.printf("EOS_Platform_SetNetworkStatus called: newStatus=%d", static_cast<int>(newStatus));
 	return EOS_Success;
 }
 

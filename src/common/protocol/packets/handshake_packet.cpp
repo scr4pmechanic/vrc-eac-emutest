@@ -20,9 +20,7 @@ void handshake_packet::decode(read_stream &stream) {
     session_alive = stream.read_as<uint8_t>();
     client_nonce = stream.read_as<uint64_t>();
 
-    // c_str() is null for a null field and assigning that to std::string is undefined,
-    // so the nullable_string is held in a local and checked first. A frame from an older
-    // build decodes to the same empty strings instead of reading through null.
+    // c_str() is null for a null field and assigning that to std::string is undefined.
     const auto client = stream.read_string();
     if (!client.is_null()) {
         client_proof = client.c_str();

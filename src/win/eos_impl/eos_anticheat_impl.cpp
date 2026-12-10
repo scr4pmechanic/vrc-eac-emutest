@@ -34,8 +34,7 @@ namespace {
 	EOS_EAntiCheatClientMode last_begin_mode = 0;
 
 	// Separate from has_active_session: a relaunch starts with that false while the Linux
-	// side still holds the previous process's session. Survives EndSession so a drop still
-	// has parameters to replay.
+	// side still holds the previous process's session. Survives EndSession.
 	std::atomic<bool> has_ever_begun = false;
 
 	std::atomic<EOS_NotificationId> next_message_to_server_id = 1;
@@ -94,7 +93,11 @@ namespace {
 			{ 16, 8, 20, "data@16 len@8 out@20" },
 		};
 
-		const shape* fallback = nullptr;
+		// The fallback keeps its own view: overwriting `view` per candidate used to leave
+		// the caller with the last shape tried rather than the first plausible one.
+		message_view fallback{};
+		bool has_fallback = false;
+
 		for (const auto& candidate : SHAPES) {
 			const auto pointer = pointer_at(options, candidate.data);
 			const auto out = word_at(options, candidate.out);
@@ -102,18 +105,26 @@ namespace {
 				continue;
 			}
 
-			const auto length = word_at(options, candidate.length);
-			view = { reinterpret_cast<const void*>(pointer), length, out, candidate.name };
-			if (length <= out) {
+			const message_view candidate_view{
+				reinterpret_cast<const void*>(pointer),
+				word_at(options, candidate.length),
+				out,
+				candidate.name
+			};
+
+			if (candidate_view.data_length <= out) {
+				view = candidate_view;
 				return true;
 			}
 
-			if (fallback == nullptr) {
-				fallback = &candidate;
+			if (!has_fallback) {
+				fallback = candidate_view;
+				has_fallback = true;
 			}
 		}
 
-		if (fallback != nullptr) {
+		if (has_fallback) {
+			view = fallback;
 			return true;
 		}
 
@@ -277,8 +288,7 @@ DummyEOS_AntiCheatClient_ReceiveMessageFromServer(EOS_HAntiCheatClient, const EO
 }
 
 // As a void stub this returned leftover EAX, so a healthy session read as unverifiable.
-// Nothing feeds a violation in yet, so the honest answer is always "none". The enum
-// out-parameter is an int (identical ABI).
+// Nothing feeds a violation in yet, so the honest answer is always "none".
 EOS_DECLARE_FUNC(EOS_EResult)
 DummyEOS_AntiCheatClient_PollStatus(EOS_HAntiCheatClient, const void*, int* out_violation_type, char* out_message) {
 	if (out_violation_type != nullptr) {

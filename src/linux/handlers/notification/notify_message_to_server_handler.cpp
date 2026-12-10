@@ -228,7 +228,20 @@ void notify_message_to_server_handler::handle(std::shared_ptr<packet> packet) {
 		return;
 	}
 
+	// The client-side twin validates this too; without it the c_str() below reads through
+	// null on a malformed frame.
+	if (notify_message->base64_message_data == nullptr || notify_message->message_data_size < 0) {
+		PLOGE.printf("Empty notify-message packet");
+		return;
+	}
+
 	auto decoded = base64::decode_into<std::vector<char>>(notify_message->base64_message_data.c_str());
+	if (decoded.size() != static_cast<size_t>(notify_message->message_data_size)) {
+		PLOGE.printf("Decoded message size does not match message data size: %zu != %d",
+			decoded.size(), notify_message->message_data_size);
+		return;
+	}
+
 	std::string payload(decoded.begin(), decoded.end());
 
 	const auto handle = anticheat_notification::current_handle.load();
