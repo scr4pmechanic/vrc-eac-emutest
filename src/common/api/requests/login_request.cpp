@@ -10,15 +10,15 @@ void login_request::serialize(nlohmann::json& json) {
 	json["has_credentials"] = has_credentials;
 	if (has_credentials) {
 		json["credentials"]["ApiVersion"] = credentials.ApiVersion;
-		json_helper::serialize(json["credentials"], "Token", credentials.Token);
+		json_helper::serialize(json["credentials"], "Token", nullable_string(credentials.Token));
 		json["credentials"]["Type"] = credentials.Type;
 	}
 
 	json["has_login_info"] = has_login_info;
 	if (has_login_info) {
 		json["user_login_info"]["ApiVersion"] = user_login_info.ApiVersion;
-		json_helper::serialize(json["user_login_info"], "DisplayName", user_login_info.DisplayName);
-		json_helper::serialize(json["user_login_info"], "NsaIdToken", user_login_info.NsaIdToken);
+		json_helper::serialize(json["user_login_info"], "DisplayName", nullable_string(user_login_info.DisplayName));
+		json_helper::serialize(json["user_login_info"], "NsaIdToken", nullable_string(user_login_info.NsaIdToken));
 	}
 }
 
@@ -35,7 +35,9 @@ void login_request::deserialize(nlohmann::json json) {
 		}
 
 		credentials.ApiVersion = credentials_json.value("ApiVersion", 0);
-		json_helper::deserialize(credentials_json, "Token", credentials.Token);
+		nullable_string token;
+		json_helper::deserialize(credentials_json, "Token", token);
+		credentials.Token = token.c_str();
 		credentials.Type = credentials_json.value("Type", 0);
 	}
 
@@ -47,8 +49,13 @@ void login_request::deserialize(nlohmann::json json) {
 		}
 
 		user_login_info.ApiVersion = login_info_json.value("ApiVersion", 0);
-		json_helper::deserialize(login_info_json, "DisplayName", user_login_info.DisplayName);
-		json_helper::deserialize(login_info_json, "NsaIdToken", user_login_info.NsaIdToken);
+		nullable_string display_name;
+		json_helper::deserialize(login_info_json, "DisplayName", display_name);
+		user_login_info.DisplayName = display_name.c_str();
+
+		nullable_string nsa_id_token;
+		json_helper::deserialize(login_info_json, "NsaIdToken", nsa_id_token);
+		user_login_info.NsaIdToken = nsa_id_token.c_str();
 	}
 }
 

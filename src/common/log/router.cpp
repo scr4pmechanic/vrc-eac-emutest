@@ -55,5 +55,5 @@ void router::on_bridge_transition(const bool connected, const char* reason) {
 	}
 
 	file_sink::instance().write_line(plog::warning, "logging::init",
-		L"Log plugin not connected: " + text::to_wide(reason) + L"; writing to the file until it is");
+		L"Log plugin not connected: " + text::as_wide(reason) + L"; writing to the file until it is");
 }

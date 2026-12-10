@@ -51,6 +51,10 @@ namespace {
 	// VRChat gives up on the request and tears the session down if this hangs.
 	constexpr auto PLATFORM_WAIT = std::chrono::seconds(10);
 
+	const char* safe_cstr(const char* value) {
+		return value != nullptr ? value : "";
+	}
+
 	std::shared_ptr<login_response> make_failure(const int result_code) {
 		auto response = std::make_shared<login_response>();
 		response->result_code = result_code;
@@ -80,11 +84,11 @@ namespace {
 	// The token is a JWT minted fresh per call: same subject, different nonce. The
 	// payload opens with the stable user id, so a prefix identifies the caller.
 	std::string make_login_key(const login_request& request) {
-		if (!request.has_credentials) {
+		if (!request.has_credentials || request.credentials.Token == nullptr) {
 			return {};
 		}
 
-		const std::string token = request.credentials.Token.c_str();
+		const std::string token(request.credentials.Token);
 		const auto payload = token.find('.');
 		if (payload == std::string::npos) {
 			return std::to_string(request.credentials.Type) + ":" + token;
@@ -219,26 +223,26 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	if (request_login->has_credentials) {
 		PLOGI.printf("Processing Login: type=%d api=%d",
 			request_login->credentials.Type, request_login->api_version);
-		PLOGV.printf("  token=%s", request_login->credentials.Token.c_str());
+		PLOGV.printf("  token=%s", safe_cstr(request_login->credentials.Token));
 	} else {
 		PLOGI.printf("Processing Login: no credentials, api=%d", request_login->api_version);
 	}
 
 	// Both halves of the identity come from the token. The account is only a candidate,
 	// and the resolved product user id below is its fallback.
-	const auto claims = request_login->has_credentials
-		? jwt_claims_from(request_login->credentials.Token.c_str())
-		: jwt_claims();
+	const jwt_claims claims = (request_login->has_credentials && request_login->credentials.Token != nullptr)
+		? jwt_claims_from(std::string(request_login->credentials.Token))
+		: jwt_claims{};
 
 	// What the game supplied, used only if the payload had no display name.
 	const std::string requested_display = request_login->has_login_info
-		? std::string(request_login->user_login_info.DisplayName.c_str())
+		? std::string(safe_cstr(request_login->user_login_info.DisplayName))
 		: std::string();
 
 	if (request_login->has_login_info) {
 		PLOGV.printf("  login info: display='%s' nsaid='%s'",
-			request_login->user_login_info.DisplayName.c_str(),
-			request_login->user_login_info.NsaIdToken.c_str());
+			safe_cstr(request_login->user_login_info.DisplayName),
+			safe_cstr(request_login->user_login_info.NsaIdToken));
 	}
 
 	EOS_Connect_LoginOptions options{};
@@ -248,7 +252,7 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	options.Credentials = nullptr;
 	if (request_login->has_credentials) {
 		credentials.ApiVersion = request_login->credentials.ApiVersion;
-		credentials.Token = request_login->credentials.Token.c_str();
+		credentials.Token = request_login->credentials.Token;
 		credentials.Type = request_login->credentials.Type;
 		options.Credentials = &credentials;
 	}
@@ -257,8 +261,8 @@ std::shared_ptr<response> login_handler::handle(std::shared_ptr<request> request
 	options.UserLoginInfo = nullptr;
 	if (request_login->has_login_info) {
 		user_login_info.ApiVersion = request_login->user_login_info.ApiVersion;
-		user_login_info.DisplayName = request_login->user_login_info.DisplayName.c_str();
-		user_login_info.NsaIdToken = request_login->user_login_info.NsaIdToken.c_str();
+		user_login_info.DisplayName = request_login->user_login_info.DisplayName;
+		user_login_info.NsaIdToken = request_login->user_login_info.NsaIdToken;
 		options.UserLoginInfo = &user_login_info;
 	}
 

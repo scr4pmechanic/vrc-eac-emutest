@@ -67,7 +67,7 @@ namespace utils {
 	}
 
 	inline std::wstring to_wide(const std::string& narrow) {
-		return text::to_wide(narrow);
+		return text::as_wide(narrow);
 	}
 
 	inline int read_port(const nlohmann::json& config, const char* key, const int fallback) {

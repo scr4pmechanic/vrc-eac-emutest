@@ -72,7 +72,7 @@ void logging::init(const char* app_name, const bool allow_loader, const bool fil
 		const auto full = dir + "\\" + app_name + ".log";
 
 		// Fresh per launch, and removed even when it will not be rewritten.
-		DeleteFileW(text::to_wide(full).c_str());
+		DeleteFileW(text::as_wide(full).c_str());
 		log_state::path = full;
 	} else {
 		log_state::path = std::string(app_name) + ".log";
@@ -105,7 +105,7 @@ void logging::init(const char* app_name, const bool allow_loader, const bool fil
 	}
 
 	router::route(plog::info, "logging::init", log_state::file_enabled
-		? L"MelonLoader detected, no console window; log file is " + text::to_wide(log_state::path)
+		? L"MelonLoader detected, no console window; log file is " + text::as_wide(log_state::path)
 		: L"MelonLoader detected, no console window and no standalone log; waiting for the plugin");
 
 	if (forced.has_value() && *forced == log_state::mode::loader_plugin) {

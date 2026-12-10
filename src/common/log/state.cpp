@@ -10,7 +10,7 @@ bool log_state::loader_present() {
 		return true;
 	}
 
-	const auto dir = text::to_wide(paths::executable_directory());
+	const auto dir = text::as_wide(paths::executable_directory());
 	if (dir.empty()) {
 		return false;
 	}

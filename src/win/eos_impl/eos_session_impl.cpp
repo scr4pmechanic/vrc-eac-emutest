@@ -94,15 +94,15 @@ DummyEOS_Connect_Login(EOS_HConnect, const EOS_Connect_LoginOptions* options, vo
 	request->has_credentials = options->Credentials != nullptr;
 	if (options->Credentials != nullptr) {
 		request->credentials.ApiVersion = options->Credentials->ApiVersion;
-		request->credentials.Token = nullable_string(options->Credentials->Token);
+		request->credentials.Token = nullable_string(options->Credentials->Token).c_str();
 		request->credentials.Type = options->Credentials->Type;
 	}
 
 	request->has_login_info = options->UserLoginInfo != nullptr;
 	if (options->UserLoginInfo != nullptr) {
 		request->user_login_info.ApiVersion = options->UserLoginInfo->ApiVersion;
-		request->user_login_info.DisplayName = nullable_string(options->UserLoginInfo->DisplayName);
-		request->user_login_info.NsaIdToken = nullable_string(options->UserLoginInfo->NsaIdToken);
+		request->user_login_info.DisplayName = nullable_string(options->UserLoginInfo->DisplayName).c_str();
+		request->user_login_info.NsaIdToken = nullable_string(options->UserLoginInfo->NsaIdToken).c_str();
 	}
 
 	PLOGI.printf("Requesting login to proxy");
